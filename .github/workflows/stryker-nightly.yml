@@ -18,4 +18,4 @@ permissions:
 
 jobs:
   stryker:
-    uses: variamosple/.github/.github/workflows/stryker.yml@v1
+    uses: variamosple/.github/.github/workflows/stryker.yml@v2
