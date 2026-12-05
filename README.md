@@ -93,6 +93,10 @@ All routes are prefixed with `/notifications`.
     *   `page` (optional): default `1`
     *   `limit` (optional): default `10`
 
+### Count notifications
+*   **GET** `/counts`
+*   **Response:** `200 OK` with `{ "unread": 25, "inbox": 35, "trash": 4 }`: the unread notifications of the inbox, the inbox and the trash of the user of the token. The bell of the drawer shows `unread`, whatever page is loaded.
+
 ### Mark a notification as read
 *   **PATCH** `/:id/read`
 *   **Response:** `200 OK`

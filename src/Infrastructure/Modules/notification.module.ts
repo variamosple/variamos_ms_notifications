@@ -9,6 +9,7 @@ import { IUserService } from "../../Domain/Services/IUserService.js";
 import { DeleteNotificationUseCase } from "../../UseCases/DeleteNotificationUseCase.js";
 import { EmptyTrashUseCase } from "../../UseCases/EmptyTrashUseCase.js";
 import { GetInboxUseCase } from "../../UseCases/GetInboxUseCase.js";
+import { GetNotificationCountsUseCase } from "../../UseCases/GetNotificationCountsUseCase.js";
 import { ManagePreferencesUseCase } from "../../UseCases/ManagePreferencesUseCase.js";
 import { MarkAllAsReadUseCase } from "../../UseCases/MarkAllAsReadUseCase.js";
 import { MarkAsReadUseCase } from "../../UseCases/MarkAsReadUseCase.js";
@@ -107,6 +108,12 @@ import {
       provide: GetInboxUseCase,
       useFactory: (notificationRepo: INotificationRepository) =>
         new GetInboxUseCase(notificationRepo),
+      inject: [NOTIFICATION_REPOSITORY],
+    },
+    {
+      provide: GetNotificationCountsUseCase,
+      useFactory: (notificationRepo: INotificationRepository) =>
+        new GetNotificationCountsUseCase(notificationRepo),
       inject: [NOTIFICATION_REPOSITORY],
     },
     {

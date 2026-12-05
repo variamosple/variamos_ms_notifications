@@ -18,6 +18,7 @@ import type { IUserPreferencesRepository } from "../../Domain/Repositories/IUser
 import { DeleteNotificationUseCase } from "../../UseCases/DeleteNotificationUseCase.js";
 import { EmptyTrashUseCase } from "../../UseCases/EmptyTrashUseCase.js";
 import { GetInboxUseCase } from "../../UseCases/GetInboxUseCase.js";
+import { GetNotificationCountsUseCase } from "../../UseCases/GetNotificationCountsUseCase.js";
 import { ManagePreferencesUseCase } from "../../UseCases/ManagePreferencesUseCase.js";
 import { MarkAllAsReadUseCase } from "../../UseCases/MarkAllAsReadUseCase.js";
 import { MarkAsReadUseCase } from "../../UseCases/MarkAsReadUseCase.js";
@@ -53,6 +54,15 @@ class InMemoryNotifications implements INotificationRepository {
   public async countUnread(recipientId: string) {
     const notifications = await this.findByRecipient(recipientId);
     return notifications.filter((n) => !n.isRead).length;
+  }
+  public async countAll(recipientId: string) {
+    const notifications = await this.findByRecipient(recipientId);
+    const inbox = notifications.filter((n) => !n.deletedAt);
+    return {
+      unread: inbox.filter((n) => !n.isRead).length,
+      inbox: inbox.length,
+      trash: notifications.length - inbox.length,
+    };
   }
   public async markAllAsRead(recipientId: string) {
     const notifications = await this.findByRecipient(recipientId);
@@ -129,6 +139,10 @@ describe("Notification ownership with an access token", () => {
         {
           provide: GetInboxUseCase,
           useValue: new GetInboxUseCase(notifications),
+        },
+        {
+          provide: GetNotificationCountsUseCase,
+          useValue: new GetNotificationCountsUseCase(notifications),
         },
         {
           provide: MarkAsReadUseCase,
@@ -267,6 +281,21 @@ describe("Notification ownership with an access token", () => {
 
     expect(notifications.rows.has(A1)).toBe(false);
     expect(notifications.rows.has(B1)).toBe(true);
+  });
+
+  it("counts only the token user's notifications", async () => {
+    await notifications.saveMany([
+      notificationOf("aaaaaaaa-2222-4222-8222-222222222222", "user-a"),
+      notificationOf("bbbbbbbb-2222-4222-8222-222222222222", "user-b"),
+      notificationOf("bbbbbbbb-3333-4333-8333-333333333333", "user-b"),
+    ]);
+    notifications.rows.get(A1)?.moveToTrash();
+
+    const response = await asUserA(
+      http().get("/notifications/counts?recipientId=user-b"),
+    ).expect(HttpStatus.OK);
+
+    expect(response.body).toEqual({ unread: 1, inbox: 1, trash: 1 });
   });
 
   it("reads only the token user's preferences", async () => {
