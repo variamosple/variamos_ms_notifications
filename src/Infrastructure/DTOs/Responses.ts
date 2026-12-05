@@ -1,6 +1,7 @@
 import type { JsonValue } from "../../Domain/Entities/JsonValue.js";
 import type { Notification } from "../../Domain/Entities/Notification.js";
 import type { UserPreferences } from "../../Domain/Entities/UserPreferences.js";
+import type { NotificationCounts } from "../../Domain/Repositories/INotificationRepository.js";
 
 // HTTP answers of the service, written out field by field: a change of the
 // entities does not change what the clients receive. The actor (the account
@@ -17,6 +18,13 @@ export interface NotificationResponse {
   readAt: Date | null;
   createdAt: Date;
   deletedAt: Date | null;
+}
+
+/** GET /notifications/counts: unread in the inbox, inbox, trash. */
+export interface CountsResponse {
+  unread: number;
+  inbox: number;
+  trash: number;
 }
 
 export interface PreferencesResponse {
@@ -47,4 +55,12 @@ export const toPreferencesResponse = (
   emailEnabled: preferences.emailEnabled,
   inAppEnabled: preferences.inAppEnabled,
   mutedEventTypes: [...preferences.mutedEventTypes],
+});
+
+export const toCountsResponse = (
+  counts: NotificationCounts,
+): CountsResponse => ({
+  unread: counts.unread,
+  inbox: counts.inbox,
+  trash: counts.trash,
 });

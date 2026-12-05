@@ -3,7 +3,10 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, LessThan, Not, ObjectLiteral, Repository } from "typeorm";
 import { Notification } from "../../../../Domain/Entities/Notification.js";
 import { requireRecipient } from "../../../../Domain/Errors/NotificationErrors.js";
-import { INotificationRepository } from "../../../../Domain/Repositories/INotificationRepository.js";
+import type {
+  INotificationRepository,
+  NotificationCounts,
+} from "../../../../Domain/Repositories/INotificationRepository.js";
 import { NotificationEntity } from "../Entities/NotificationEntity.js";
 import * as NotificationMapper from "../Mappers/NotificationMapper.js";
 
@@ -111,6 +114,33 @@ export class NotificationTypeORMRepository implements INotificationRepository {
         deletedAt: IsNull(),
       },
     });
+  }
+
+  public async countAll(recipientId: string): Promise<NotificationCounts> {
+    requireRecipient(recipientId);
+    // One pass over the rows of the recipient (idx_notifications_recipient);
+    // PostgreSQL answers a count as text
+    const row = await this.repository
+      .createQueryBuilder("notification")
+      .select(
+        "COUNT(*) FILTER (WHERE notification.deleted_at IS NULL AND NOT notification.is_read)",
+        "unread",
+      )
+      .addSelect(
+        "COUNT(*) FILTER (WHERE notification.deleted_at IS NULL)",
+        "inbox",
+      )
+      .addSelect(
+        "COUNT(*) FILTER (WHERE notification.deleted_at IS NOT NULL)",
+        "trash",
+      )
+      .where("notification.recipient_id = :recipientId", { recipientId })
+      .getRawOne<Record<keyof NotificationCounts, string>>();
+    return {
+      unread: Number(row?.unread ?? 0),
+      inbox: Number(row?.inbox ?? 0),
+      trash: Number(row?.trash ?? 0),
+    };
   }
 
   public async markAllAsRead(recipientId: string): Promise<void> {

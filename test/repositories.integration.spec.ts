@@ -303,6 +303,49 @@ describe("Repositories (Integration)", () => {
       expect(trashList[0]?.id).toBe("20000000-1234-5678-9012-36689f94b8cf");
     });
 
+    // EV-156: one query for the badge, the inbox and the trash, that
+    // counts the rows of the recipient only
+    it("counts the unread, the inbox and the trash of a recipient", async () => {
+      const of = (id: string, recipientId: string, read: boolean) =>
+        new Notification({
+          id,
+          recipientId,
+          actorId: null,
+          templateKey: "key-1",
+          variables: {},
+          metadata: {},
+          read,
+          readTime: read ? new Date() : null,
+          createdAt: new Date(),
+        });
+      const trashed = of(
+        "c3000000-1234-5678-9012-36689f94b8cf",
+        "user-c",
+        false,
+      );
+      trashed.moveToTrash();
+      await notificationRepo.saveMany([
+        of("c1000000-1234-5678-9012-36689f94b8cf", "user-c", false),
+        of("c2000000-1234-5678-9012-36689f94b8cf", "user-c", true),
+        trashed,
+        of("d1000000-1234-5678-9012-36689f94b8cf", "user-d", false),
+      ]);
+
+      expect(await notificationRepo.countAll("user-c")).toEqual({
+        unread: 1,
+        inbox: 2,
+        trash: 1,
+      });
+      expect(await notificationRepo.countAll("user-none")).toEqual({
+        unread: 0,
+        inbox: 0,
+        trash: 0,
+      });
+      await expect(notificationRepo.countAll("")).rejects.toThrow(
+        "A recipient is required.",
+      );
+    });
+
     it("should count unread and mark all as read for a recipient", async () => {
       const notif1 = new Notification({
         id: "30000000-1234-5678-9012-36689f94b8cf",

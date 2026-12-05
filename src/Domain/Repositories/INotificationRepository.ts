@@ -1,5 +1,12 @@
 import { Notification } from "../Entities/Notification.js";
 
+/** How many notifications a user has: unread in the inbox, inbox, trash. */
+export interface NotificationCounts {
+  unread: number;
+  inbox: number;
+  trash: number;
+}
+
 export interface INotificationRepository {
   save(notification: Notification): Promise<Notification>;
   // New notifications only, saved together: all or none. A notification
@@ -14,6 +21,8 @@ export interface INotificationRepository {
     folder: "inbox" | "trash",
   ): Promise<Notification[]>;
   countUnread(recipientId: string): Promise<number>;
+  // The three counts of a recipient, in one query (EV-156)
+  countAll(recipientId: string): Promise<NotificationCounts>;
   markAllAsRead(recipientId: string): Promise<void>;
   emptyTrash(recipientId: string): Promise<void>;
   // Deletes, for every user, the notifications moved to the trash before

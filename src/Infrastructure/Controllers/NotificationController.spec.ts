@@ -17,6 +17,7 @@ import { TemplateNotConfiguredError } from "../../Domain/Errors/NotificationErro
 import { DeleteNotificationUseCase } from "../../UseCases/DeleteNotificationUseCase.js";
 import { EmptyTrashUseCase } from "../../UseCases/EmptyTrashUseCase.js";
 import { GetInboxUseCase } from "../../UseCases/GetInboxUseCase.js";
+import { GetNotificationCountsUseCase } from "../../UseCases/GetNotificationCountsUseCase.js";
 import { ManagePreferencesUseCase } from "../../UseCases/ManagePreferencesUseCase.js";
 import { MarkAllAsReadUseCase } from "../../UseCases/MarkAllAsReadUseCase.js";
 import { MarkAsReadUseCase } from "../../UseCases/MarkAsReadUseCase.js";
@@ -64,6 +65,7 @@ const READ_NOTIFICATION_BODY = {
 const useCases = {
   send: { execute: vi.fn() },
   inbox: { execute: vi.fn() },
+  counts: { execute: vi.fn() },
   markAsRead: { execute: vi.fn() },
   markAllAsRead: { execute: vi.fn() },
   emptyTrash: { execute: vi.fn() },
@@ -85,6 +87,7 @@ describe("NotificationController HTTP contract", () => {
       providers: [
         { provide: SendNotificationUseCase, useValue: useCases.send },
         { provide: GetInboxUseCase, useValue: useCases.inbox },
+        { provide: GetNotificationCountsUseCase, useValue: useCases.counts },
         { provide: MarkAsReadUseCase, useValue: useCases.markAsRead },
         { provide: MarkAllAsReadUseCase, useValue: useCases.markAllAsRead },
         { provide: EmptyTrashUseCase, useValue: useCases.emptyTrash },
@@ -334,6 +337,28 @@ describe("NotificationController HTTP contract", () => {
       expect(useCases.markAsRead.execute).toHaveBeenCalledWith(N1, {
         userId: "user-1",
       });
+    });
+  });
+
+  describe("GET /notifications/counts", () => {
+    it("answers the counts of the token user, whatever recipientId says", async () => {
+      useCases.counts.execute.mockResolvedValue({
+        unread: 25,
+        inbox: 35,
+        trash: 4,
+      });
+
+      const response = await asUser(
+        http().get("/notifications/counts?recipientId=user-2"),
+      ).expect(HttpStatus.OK);
+
+      expect(response.body).toEqual({ unread: 25, inbox: 35, trash: 4 });
+      expect(useCases.counts.execute).toHaveBeenCalledWith("user-1");
+    });
+
+    it("refuses a request without token", async () => {
+      await http().get("/notifications/counts").expect(HttpStatus.UNAUTHORIZED);
+      expect(useCases.counts.execute).not.toHaveBeenCalled();
     });
   });
 

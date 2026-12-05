@@ -1,4 +1,5 @@
 import { NotificationController } from "./NotificationController.js";
+import { NotificationCountsController } from "./NotificationCountsController.js";
 import { NotificationPreferencesController } from "./NotificationPreferencesController.js";
 import { NotificationTrashController } from "./NotificationTrashController.js";
 
@@ -8,6 +9,7 @@ import { NotificationTrashController } from "./NotificationTrashController.js";
  */
 export const NOTIFICATION_CONTROLLERS = [
   NotificationController,
+  NotificationCountsController,
   NotificationTrashController,
   NotificationPreferencesController,
 ];

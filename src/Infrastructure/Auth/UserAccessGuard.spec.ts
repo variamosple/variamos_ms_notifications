@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DeleteNotificationUseCase } from "../../UseCases/DeleteNotificationUseCase.js";
 import { EmptyTrashUseCase } from "../../UseCases/EmptyTrashUseCase.js";
 import { GetInboxUseCase } from "../../UseCases/GetInboxUseCase.js";
+import { GetNotificationCountsUseCase } from "../../UseCases/GetNotificationCountsUseCase.js";
 import { ManagePreferencesUseCase } from "../../UseCases/ManagePreferencesUseCase.js";
 import { MarkAllAsReadUseCase } from "../../UseCases/MarkAllAsReadUseCase.js";
 import { MarkAsReadUseCase } from "../../UseCases/MarkAsReadUseCase.js";
@@ -30,6 +31,7 @@ const createApp = async () => {
     providers: [
       { provide: SendNotificationUseCase, useValue: send },
       { provide: GetInboxUseCase, useValue: inbox },
+      { provide: GetNotificationCountsUseCase, useValue: stub },
       { provide: MarkAsReadUseCase, useValue: stub },
       { provide: MarkAllAsReadUseCase, useValue: stub },
       { provide: EmptyTrashUseCase, useValue: stub },
