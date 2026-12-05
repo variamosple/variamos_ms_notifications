@@ -48,11 +48,10 @@ const readNotification = () =>
     readTime: READ,
     createdAt: CREATED,
   });
-// Every field a client receives, in JSON
+// Every field a client receives, in JSON: the actor is not one (NOT-09)
 const READ_NOTIFICATION_BODY = {
   id: N1,
   recipientId: "user-1",
-  actorId: "admin-1",
   templateKey: "welcome",
   variables: { name: "Ana" },
   metadata: { link: "/bugs" },
@@ -265,6 +264,20 @@ describe("NotificationController HTTP contract", () => {
         limit: 5,
         folder: "trash",
       });
+    });
+
+    // NOT-09: the account of the administrator who sent it, kept in the
+    // database, left out of the answer as of the realtime message
+    it("does not answer the actor of a notification", async () => {
+      useCases.inbox.execute.mockResolvedValue([readNotification()]);
+
+      const response = await asUser(http().get("/notifications")).expect(
+        HttpStatus.OK,
+      );
+
+      expect(response.body).toHaveLength(1);
+      expect(response.body[0]).not.toHaveProperty("actorId");
+      expect(JSON.stringify(response.body)).not.toContain("admin-1");
     });
 
     it("uses page 1, limit 10 and the inbox by default", async () => {

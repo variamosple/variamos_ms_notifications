@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  checkInternalToken,
   INTERNAL_TOKEN_MIN_LENGTH,
+  REFUSE_WEAK_INTERNAL_TOKEN,
   REQUIRED_IN_PRODUCTION,
   readEnv,
   validateEnv,
@@ -50,13 +52,13 @@ describe("validateEnv", () => {
   });
 
   // Runs validateEnv, checks it stopped the service, returns what it logged
-  const stopMessage = (): string => {
+  const stopMessage = (refuseWeakToken?: boolean): string => {
     const exit = vi.spyOn(process, "exit").mockImplementation(() => {
       throw new Error("exit");
     });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    expect(() => validateEnv()).toThrow("exit");
+    expect(() => validateEnv(refuseWeakToken)).toThrow("exit");
     expect(exit).toHaveBeenCalledWith(1);
     expect(error).toHaveBeenCalledWith(
       "Invalid environment variables:",
@@ -157,6 +159,95 @@ describe("validateEnv", () => {
 
       validateEnv();
       expect(warn).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a space after", `${"a".repeat(INTERNAL_TOKEN_MIN_LENGTH)} `],
+      ["a space before", ` ${"a".repeat(INTERNAL_TOKEN_MIN_LENGTH)}`],
+      ["a new line after", `${"a".repeat(INTERNAL_TOKEN_MIN_LENGTH)}\n`],
+    ])("warns on a token with %s, kept as it is written", (_case, token) => {
+      const warn = warnings();
+      stubEnv({ ...SERVER_ENV, NOTIFICATION_INTERNAL_TOKEN: token });
+
+      expect(validateEnv().NOTIFICATION_INTERNAL_TOKEN).toBe(token);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "NOTIFICATION_INTERNAL_TOKEN starts or ends with a space, which an HTTP header loses: it will be refused once renewed",
+      );
+    });
+
+    it("warns on spaces outside production too", () => {
+      const warn = warnings();
+      stubEnv({
+        ...SERVER_ENV,
+        NODE_ENV: "development",
+        NOTIFICATION_INTERNAL_TOKEN: " dev-token ",
+      });
+
+      validateEnv();
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        "NOTIFICATION_INTERNAL_TOKEN starts or ends with a space, which an HTTP header loses",
+      );
+    });
+
+    it("gives both problems of a short token with spaces", () => {
+      expect(
+        checkInternalToken({
+          NODE_ENV: "production",
+          NOTIFICATION_INTERNAL_TOKEN: ` ${shortToken} `,
+        }).warnings,
+      ).toHaveLength(2);
+    });
+  });
+
+  // Written now, turned on once the token is renewed (EV-152, NOT-13)
+  describe("refusal of a weak internal token", () => {
+    it("is off until the internal token is renewed", () => {
+      expect(REFUSE_WEAK_INTERNAL_TOKEN).toBe(false);
+    });
+
+    it.each([
+      ["short", "a".repeat(INTERNAL_TOKEN_MIN_LENGTH - 1)],
+      ["with spaces", ` ${"a".repeat(INTERNAL_TOKEN_MIN_LENGTH)} `],
+    ])(
+      "stops the service in production on a %s token, once on",
+      (_case, token) => {
+        stubEnv({ ...SERVER_ENV, NOTIFICATION_INTERNAL_TOKEN: token });
+
+        const message = stopMessage(true);
+
+        expect(message).toContain("NOTIFICATION_INTERNAL_TOKEN");
+        expect(message).not.toContain(token.trim());
+        expect(message).not.toContain(String(token.trim().length));
+      },
+    );
+
+    it("starts in production on a good token, once on", () => {
+      stubEnv(SERVER_ENV);
+
+      expect(validateEnv(true)).toMatchObject({ NODE_ENV: "production" });
+    });
+
+    it("only warns outside production, once on", () => {
+      expect(
+        checkInternalToken(
+          { NODE_ENV: "development", NOTIFICATION_INTERNAL_TOKEN: " short " },
+          true,
+        ),
+      ).toEqual({
+        errors: [],
+        warnings: [
+          "NOTIFICATION_INTERNAL_TOKEN starts or ends with a space, which an HTTP header loses",
+        ],
+      });
+    });
+
+    it("says nothing of an absent token: the required check does", () => {
+      expect(
+        checkInternalToken({
+          NODE_ENV: "production",
+          NOTIFICATION_INTERNAL_TOKEN: "  ",
+        }),
+      ).toEqual({ errors: [], warnings: [] });
     });
   });
 

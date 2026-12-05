@@ -332,6 +332,44 @@ describe("AppModule (e2e)", () => {
   });
 
   describe("WebSockets", () => {
+    // NOT-06: real sockets, over both namespaces, as a browser opens them
+    it("refuses the eleventh socket of one account", async () => {
+      await app.listen(0);
+      const serverUrl = await app.getUrl();
+      const token = await userToken("user-ws-cap");
+      const connect = async (namespace: string) => {
+        const client = openSocket(`${serverUrl}${namespace}`, {
+          auth: { token },
+          forceNew: true,
+          transports: ["websocket"],
+        });
+        const settled = Promise.race([
+          nextEvent<void>(client, "connect").then(() => "connect"),
+          nextEvent<string>(client, "disconnect"),
+        ]);
+        client.connect();
+        await settled;
+        // A refused socket connects, then is disconnected after the checks
+        return Promise.race([
+          nextEvent<string>(client, "disconnect"),
+          new Promise((resolve) => {
+            setTimeout(() => resolve("open"), 300);
+          }),
+        ]);
+      };
+
+      const open = await Promise.all([
+        ...Array.from({ length: 5 }, () => connect("/")),
+        ...Array.from({ length: 5 }, () =>
+          connect("/variamos_ms_notifications"),
+        ),
+      ]);
+      const eleventh = await connect("/");
+
+      expect(open).toEqual(new Array(10).fill("open"));
+      expect(eleventh).toBe("io server disconnect");
+    });
+
     it("should dispatch notification to connected WebSocket clients in real-time", async () => {
       // Socket.io needs a listening HTTP server, start NestJS on a random port
       await app.listen(0);

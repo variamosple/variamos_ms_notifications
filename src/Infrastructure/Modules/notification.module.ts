@@ -19,11 +19,12 @@ import {
   SendNotificationUseCase,
 } from "../../UseCases/SendNotificationUseCase.js";
 import { AccessTokenVerifier } from "../Auth/AccessTokenVerifier.js";
-import { UserAccessGuard } from "../Auth/UserAccessGuard.js";
 import {
-  RATE_LIMIT,
-  UserAwareThrottlerGuard,
-} from "../Auth/UserAwareThrottlerGuard.js";
+  AddressThrottlerGuard,
+  RATE_LIMITS,
+  UserThrottlerGuard,
+} from "../Auth/RateLimitGuards.js";
+import { UserAccessGuard } from "../Auth/UserAccessGuard.js";
 import { NOTIFICATION_CONTROLLERS } from "../Controllers/notificationControllers.js";
 import {
   TRASH_PURGE_SCHEDULE,
@@ -36,6 +37,7 @@ import {
   NotificationGateway,
   RootNotificationGateway,
 } from "../WebSockets/NotificationGateway.js";
+import { SocketQuota } from "../WebSockets/SocketQuota.js";
 import {
   NOTIFICATION_CHANNEL,
   NOTIFICATION_REPOSITORY,
@@ -46,15 +48,19 @@ import {
 } from "./injectionTokens.js";
 
 @Module({
-  imports: [DatabaseModule, ThrottlerModule.forRoot([RATE_LIMIT])],
+  imports: [DatabaseModule, ThrottlerModule.forRoot(RATE_LIMITS)],
   controllers: NOTIFICATION_CONTROLLERS,
   providers: [
     AccessTokenVerifier,
-    // Every HTTP route checks the user access token, unless it is marked
-    // with @SkipUserAccessCheck() (ADR-0001)
+    // In this order (NOT-11): the limit per address sees every request,
+    // refused ones included; then every HTTP route checks the user access
+    // token, unless it is marked with @SkipUserAccessCheck() (ADR-0001);
+    // then the limit per user.
+    { provide: APP_GUARD, useClass: AddressThrottlerGuard },
     { provide: APP_GUARD, useClass: UserAccessGuard },
-    // After UserAccessGuard: the limit is per user when a token is present
-    { provide: APP_GUARD, useClass: UserAwareThrottlerGuard },
+    { provide: APP_GUARD, useClass: UserThrottlerGuard },
+    // Shared by both gateways: a socket counts on either namespace
+    SocketQuota,
     RootNotificationGateway,
     NotificationGateway,
     {

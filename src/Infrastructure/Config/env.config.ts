@@ -16,6 +16,16 @@ export const REQUIRED_IN_PRODUCTION = [
  */
 export const INTERNAL_TOKEN_MIN_LENGTH = 32;
 
+/**
+ * Refuse to start, in production, on a weak internal token: shorter than
+ * INTERNAL_TOKEN_MIN_LENGTH or with spaces around it (NOT-13, EV-152). Off
+ * while the running token may be short: the service would not start. It is
+ * turned on by a one-line change to true, once the token is renewed in both
+ * services (single pass of the module secrets, EV-69); until then, the same
+ * problems are warnings.
+ */
+export const REFUSE_WEAK_INTERNAL_TOKEN = false;
+
 // An empty value takes the default, as an absent one does: the service read
 // them with `||` before (EV-45)
 const emptyAsAbsent = (value: unknown): unknown =>
@@ -80,22 +90,50 @@ export function readEnv(env: NodeJS.ProcessEnv = process.env): EnvConfig {
   return envSchema.parse(env);
 }
 
-/** What the service starts with but should not: never a value or a length. */
-function environmentWarnings(config: EnvConfig): string[] {
-  const token = config.NOTIFICATION_INTERNAL_TOKEN?.trim();
-  if (
-    config.NODE_ENV === "production" &&
-    token &&
-    token.length < INTERNAL_TOKEN_MIN_LENGTH
-  ) {
-    return [
-      `NOTIFICATION_INTERNAL_TOKEN is shorter than ${INTERNAL_TOKEN_MIN_LENGTH.toString()} characters: it will be refused once renewed`,
-    ];
-  }
-  return [];
+export interface InternalTokenCheck {
+  errors: string[];
+  warnings: string[];
 }
 
-export function validateEnv(): EnvConfig {
+/**
+ * What is wrong with the internal token, as errors once the refusal is on,
+ * as warnings until then; never its value nor its length. The token is used
+ * as it is written: a space around it is not removed but reported, since an
+ * HTTP header loses it on the way and every call of the admin would answer
+ * 401 (NOT-13).
+ */
+export function checkInternalToken(
+  env: Pick<EnvConfig, "NODE_ENV" | "NOTIFICATION_INTERNAL_TOKEN">,
+  refuse: boolean = REFUSE_WEAK_INTERNAL_TOKEN,
+): InternalTokenCheck {
+  const token = env.NOTIFICATION_INTERNAL_TOKEN;
+  const production = env.NODE_ENV === "production";
+  if (!token?.trim()) return { errors: [], warnings: [] };
+
+  const problems: string[] = [];
+  if (token !== token.trim()) {
+    problems.push(
+      "NOTIFICATION_INTERNAL_TOKEN starts or ends with a space, which an HTTP header loses",
+    );
+  }
+  if (production && token.trim().length < INTERNAL_TOKEN_MIN_LENGTH) {
+    problems.push(
+      `NOTIFICATION_INTERNAL_TOKEN is shorter than ${INTERNAL_TOKEN_MIN_LENGTH.toString()} characters`,
+    );
+  }
+
+  if (production && refuse) return { errors: problems, warnings: [] };
+  return {
+    errors: [],
+    warnings: problems.map((problem) =>
+      production ? `${problem}: it will be refused once renewed` : problem,
+    ),
+  };
+}
+
+export function validateEnv(
+  refuseWeakToken: boolean = REFUSE_WEAK_INTERNAL_TOKEN,
+): EnvConfig {
   const result = envSchema.safeParse(process.env);
 
   if (!result.success) {
@@ -106,7 +144,12 @@ export function validateEnv(): EnvConfig {
     process.exit(1);
   }
 
-  for (const warning of environmentWarnings(result.data)) {
+  const token = checkInternalToken(result.data, refuseWeakToken);
+  if (token.errors.length > 0) {
+    console.error("Invalid environment variables:", token.errors.join("; "));
+    process.exit(1);
+  }
+  for (const warning of token.warnings) {
     console.warn(warning);
   }
   return result.data;
