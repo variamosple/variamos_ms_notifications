@@ -3,11 +3,13 @@ import type { Notification } from "../../Domain/Entities/Notification.js";
 import type { UserPreferences } from "../../Domain/Entities/UserPreferences.js";
 
 // HTTP answers of the service, written out field by field: a change of the
-// entities does not change what the clients receive.
+// entities does not change what the clients receive. The actor (the account
+// of the administrator who sent an announcement or assigned a bug) stays in
+// the database: no screen shows it, and it is an identifier of the platform
+// (NOT-09, EV-152), already left out of the realtime message.
 export interface NotificationResponse {
   id: string;
   recipientId: string;
-  actorId: string | null;
   templateKey: string;
   variables: Record<string, JsonValue>;
   metadata: Record<string, JsonValue>;
@@ -29,7 +31,6 @@ export const toNotificationResponse = (
 ): NotificationResponse => ({
   id: notification.id,
   recipientId: notification.recipientId,
-  actorId: notification.actorId,
   templateKey: notification.templateKey,
   variables: notification.variables,
   metadata: notification.metadata,
