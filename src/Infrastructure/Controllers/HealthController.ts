@@ -1,14 +1,14 @@
 import os from "node:os";
 import { Controller, Get, HttpStatus, Logger, Res } from "@nestjs/common";
-import { SkipThrottle } from "@nestjs/throttler";
 import { InjectDataSource } from "@nestjs/typeorm";
 import type { Response } from "express";
 import { DataSource } from "typeorm";
+import { SkipRateLimits } from "../Auth/RateLimitGuards.js";
 import { SkipUserAccessCheck } from "../Auth/SkipUserAccessCheck.js";
 
 @Controller("health")
 @SkipUserAccessCheck()
-@SkipThrottle()
+@SkipRateLimits()
 export class HealthController {
   private readonly startTime = Date.now();
   private readonly logger = new Logger(HealthController.name);

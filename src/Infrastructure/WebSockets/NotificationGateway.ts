@@ -14,6 +14,8 @@ import {
   type VerifiedAccess,
 } from "../Auth/AccessTokenVerifier.js";
 import { ALLOWED_ORIGINS } from "../Config/allowedOrigins.js";
+import { clientAddress } from "./clientAddress.js";
+import { SocketQuota } from "./SocketQuota.js";
 
 /**
  * The room of a connecting client: the user of its access token
@@ -30,6 +32,20 @@ function resolveRoom(
 
 // setTimeout takes at most 2^31 - 1 ms (about 24 days)
 const LONGEST_TIMER_MS = 2_147_483_647;
+
+/**
+ * Largest message a client may send, instead of 1 MB (NOT-06): a client
+ * sends nothing but its handshake, whose access token is under 1 kB.
+ */
+export const SOCKET_MAX_MESSAGE_BYTES = 16 * 1024;
+
+/** The options of both namespaces. */
+const GATEWAY_OPTIONS = {
+  cors: {
+    origin: ALLOWED_ORIGINS,
+  },
+  maxHttpBufferSize: SOCKET_MAX_MESSAGE_BYTES,
+};
 
 /**
  * The connection logic of both namespaces (EV-99, CA-NT-10): a client joins
@@ -49,10 +65,16 @@ abstract class UserRoomGateway
   /** The end of the access token of each open socket, by socket id. */
   private readonly expiries = new Map<string, NodeJS.Timeout>();
 
-  /** The verified user of each open socket, for the disconnection log. */
+  /** The verified user of each open socket, counted in the quota. */
   private readonly users = new Map<string, string>();
 
-  protected constructor(private readonly verifier: AccessTokenVerifier) {}
+  /** The client address of each open socket, counted in the quota. */
+  private readonly addresses = new Map<string, string>();
+
+  protected constructor(
+    private readonly verifier: AccessTokenVerifier,
+    private readonly quota: SocketQuota,
+  ) {}
 
   public afterInit(_server: Server): void {
     this.logger.log(
@@ -66,7 +88,22 @@ abstract class UserRoomGateway
   }
 
   public async handleConnection(client: Socket): Promise<void> {
+    // Counted before the token is checked: sockets without a valid one are
+    // limited too, while they wait (NOT-06)
+    const address = clientAddress(client.handshake);
+    if (!this.quota.openFrom(address)) {
+      this.logger.warn(
+        `Rejected socket connection on ${this.label}: too many sockets from its address: ${client.id}`,
+      );
+      client.disconnect(true);
+      return;
+    }
+    this.addresses.set(client.id, address);
+
     const access = await resolveRoom(client, this.verifier);
+    // Gone during the check: handleDisconnect has already run, and would
+    // not run again for what follows (NOT-10)
+    if (client.disconnected) return;
     if (!access) {
       this.logger.warn(
         `Rejected socket connection on ${this.label} without a valid user: ${client.id}`,
@@ -76,6 +113,13 @@ abstract class UserRoomGateway
     }
 
     const { userId, expiresAt } = access;
+    if (!this.quota.join(userId)) {
+      this.logger.warn(
+        `Rejected socket connection on ${this.label}: too many sockets for userId=${userId}, socketId=${client.id}`,
+      );
+      client.disconnect(true);
+      return;
+    }
     this.users.set(client.id, userId);
     await client.join(userId);
     this.closeAtExpiry(client, expiresAt);
@@ -110,9 +154,15 @@ abstract class UserRoomGateway
   public handleDisconnect(client: Socket): void {
     clearTimeout(this.expiries.get(client.id));
     this.expiries.delete(client.id);
+    const address = this.addresses.get(client.id);
+    if (address !== undefined) {
+      this.addresses.delete(client.id);
+      this.quota.closeFrom(address);
+    }
     const userId = this.users.get(client.id);
     this.users.delete(client.id);
     if (userId) {
+      this.quota.leave(userId);
       this.logger.log(
         `[${this.label}] User disconnected: userId=${userId}, socketId=${client.id}`,
       );
@@ -121,17 +171,13 @@ abstract class UserRoomGateway
 }
 
 @Injectable()
-@WebSocketGateway({
-  cors: {
-    origin: ALLOWED_ORIGINS,
-  },
-})
+@WebSocketGateway(GATEWAY_OPTIONS)
 export class RootNotificationGateway extends UserRoomGateway {
   protected readonly label = "/";
   protected readonly logger = new Logger(RootNotificationGateway.name);
 
-  constructor(verifier: AccessTokenVerifier) {
-    super(verifier);
+  constructor(verifier: AccessTokenVerifier, quota: SocketQuota) {
+    super(verifier, quota);
   }
 }
 
@@ -141,10 +187,8 @@ export class RootNotificationGateway extends UserRoomGateway {
  */
 @Injectable()
 @WebSocketGateway({
+  ...GATEWAY_OPTIONS,
   namespace: "variamos_ms_notifications",
-  cors: {
-    origin: ALLOWED_ORIGINS,
-  },
 })
 export class NotificationGateway
   extends UserRoomGateway
@@ -156,8 +200,9 @@ export class NotificationGateway
   constructor(
     private readonly rootGateway: RootNotificationGateway,
     verifier: AccessTokenVerifier,
+    quota: SocketQuota,
   ) {
-    super(verifier);
+    super(verifier, quota);
   }
 
   public send(notification: Notification): Promise<void> {
