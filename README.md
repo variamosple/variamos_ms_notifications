@@ -34,7 +34,7 @@ DATABASE_SSL=false
 NOTIFICATION_INTERNAL_TOKEN=your-shared-secret-token
 ```
 
-The service reads its database connection from these variables only: it has no built-in host or credentials. With `NODE_ENV=production` it refuses to start without the internal token and the database host, user, password and name, and on a port that is not a whole number from 1 to 65535. An empty port or schema takes its default (3000, 5432, `variamos`). An internal token shorter than 32 characters is only a warning in production for now: it will be refused once the secrets are renewed. With `DATABASE_SSL=true`, the database certificate must be one Node trusts.
+The service reads its database connection from these variables only: it has no built-in host or credentials. With `NODE_ENV=production` it refuses to start without the internal token and the database host, user, password and name, and on a port that is not a whole number from 1 to 65535. An empty port or schema takes its default (3000, 5432, `variamos`). The internal token is used as it is written. An internal token shorter than 32 characters (in production) or with spaces around it (anywhere: an HTTP header loses them, and every call of the admin would answer `401`) is only a warning for now: once the token is renewed in both services, `REFUSE_WEAK_INTERNAL_TOKEN` in `src/Infrastructure/Config/env.config.ts` turns to `true` and the service refuses to start on it in production. With `DATABASE_SSL=true`, the database certificate must be one Node trusts.
 
 Outside production, the service does not migrate a remote database, nor the production database reached through a tunnel: the production database carries the setting `variamos.environment = 'production'`. `ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE=true` allows the migrations anyway.
 
@@ -57,8 +57,12 @@ All routes are prefixed with `/notifications`.
 
 **User routes** (every route below except the internal send) take the access token that `variamos_ms_admin` issues to a signed-in user (`GET /v1/notifications/access-token`), in `Authorization: Bearer <token>`. Without a valid token they answer `401`. They always act on the user of the token: no route takes a user id. A `recipientId` or `userId` that an older client still sends in the query is ignored, not refused. A notification of another user answers `404`, as one that does not exist.
 
-### 1. Send a notification (internal call)
-*   **POST** `/`
+**Rate limits** (`429` with `Retry-After`): 600 requests per minute per client address, counted before the access token is checked, refused requests included; then 120 per minute per user. The health check and the internal send are not limited.
+
+**Answers:** a notification has `id`, `recipientId`, `templateKey`, `variables`, `metadata`, `isRead`, `readAt`, `createdAt` and `deletedAt`. The `actorId` given to the send is kept in the database but never answered: it is the account of an administrator.
+
+### 1. Send a notification (internal call, `variamos_ms_admin` only)
+*   **POST** `/`, on the Docker network: nginx refuses it from the Internet and removes the header.
 *   **Headers:** `x-internal-token: <NOTIFICATION_INTERNAL_TOKEN>`
 *   **Body (JSON):**
     ```json
@@ -132,7 +136,7 @@ The notifications kept in the trash for more than 30 days are deleted once a day
 Clients connect using Socket.io to receive real-time notifications.
 
 *   **URL:** `ws://localhost:3000`, on the namespace `/` or `/variamos_ms_notifications` (a notification is sent once on each).
-*   **Handshake:** pass the access token issued by `variamos_ms_admin` in `auth.token`. The client joins the room of the user of the token; a `userId` sent by the client, in `auth` or in the query, is never read. Without a valid token the connection is refused. When the token expires, the connection is closed, and socket.io connects again with a new token.
+*   **Handshake:** pass the access token issued by `variamos_ms_admin` in `auth.token`. The client joins the room of the user of the token; a `userId` sent by the client, in `auth` or in the query, is never read. Without a valid token the connection is refused, as above 10 open sockets for one account or 100 for one client address (both namespaces counted together). A client sends nothing but its handshake: a message above 16 kB closes the connection. When the token expires, the connection is closed, and socket.io connects again with a new token.
     ```javascript
     import { io } from "socket.io-client";
     const socket = io("http://localhost:3000", {
@@ -150,42 +154,11 @@ Clients connect using Socket.io to receive real-time notifications.
 
 ---
 
-## Client Microservice Integration
+## Sending notifications from another service
 
-Add these variables to your microservice's `.env` configuration:
-```env
-NOTIFICATION_SERVICE_URL=http://localhost:3000
-NOTIFICATION_INTERNAL_TOKEN=your-shared-secret-token
-```
+Only `variamos_ms_admin` holds `NOTIFICATION_INTERNAL_TOKEN`. Do not add it to another service: today the same secret also derives the key of every user access token, so a service that holds it can read any inbox, listen to any user in real time and send a mandatory alert to every account (NOT-21, EV-152).
 
-### TypeScript client snippet:
-```typescript
-import axios from "axios";
-
-export class NotificationClient {
-  private readonly url = process.env.NOTIFICATION_SERVICE_URL;
-  private readonly token = process.env.NOTIFICATION_INTERNAL_TOKEN;
-
-  public async sendNotification(payload: {
-    recipients: { userIds: string[] };
-    templateKey: string;
-    variables?: Record<string, any>;
-    metadata?: Record<string, any>;
-    actorId?: string | null;
-    eventId?: string;
-    mandatory?: boolean;
-  }): Promise<void> {
-    if (!this.url || !this.token) return;
-
-    await axios.post(`${this.url}/notifications`, payload, {
-      headers: {
-        "x-internal-token": this.token,
-        "Content-Type": "application/json",
-      },
-    });
-  }
-}
-```
+A service that needs to notify its users asks the admin service for a route that sends them, with the templates it may use: open an issue in `variamos_ms_admin`. The admin calls this service as in `src/Infrastructure/Notification/NotificationClient.ts` of that repository, with a timeout and without `mandatory` unless the notification is a security alert.
 
 ---
 
