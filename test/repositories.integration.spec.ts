@@ -52,8 +52,11 @@ describe("Repositories (Integration)", () => {
 
   describe("UserPreferencesRepository", () => {
     it("should save and find user preferences", async () => {
-      const prefs = new UserPreferences("user-1", true, false, ["event-1"]);
-      await preferencesRepo.save(prefs);
+      await preferencesRepo.update("user-1", {
+        emailEnabled: true,
+        inAppEnabled: false,
+        mutedEventTypes: ["event-1"],
+      });
 
       const found = await preferencesRepo.findByUserId("user-1");
       expect(found).toMatchObject({
@@ -70,13 +73,9 @@ describe("Repositories (Integration)", () => {
     });
 
     it("finds the preferences of several users at once, those saved only", async () => {
-      await preferencesRepo.save(
-        new UserPreferences("user-1", true, false, []),
-      );
-      await preferencesRepo.save(
-        new UserPreferences("user-2", true, true, ["e"]),
-      );
-      await preferencesRepo.save(new UserPreferences("user-3", true, true, []));
+      await preferencesRepo.update("user-1", { inAppEnabled: false });
+      await preferencesRepo.update("user-2", { mutedEventTypes: ["e"] });
+      await preferencesRepo.update("user-3", { emailEnabled: true });
 
       const found = await preferencesRepo.findByUserIds([
         "user-2",
@@ -116,7 +115,7 @@ describe("Repositories (Integration)", () => {
   });
 
   describe("NotificationRepository", () => {
-    it("should save, find by id, and save many notifications", async () => {
+    it("saves notifications, and finds one by id", async () => {
       const notif = new Notification({
         id: "42a7b62e-1234-5678-9012-36689f94b8cf",
         recipientId: "user-1",
@@ -129,7 +128,7 @@ describe("Repositories (Integration)", () => {
         createdAt: new Date(),
       });
 
-      await notificationRepo.save(notif);
+      await notificationRepo.saveMany([notif]);
 
       const found = await notificationRepo.findById(
         "42a7b62e-1234-5678-9012-36689f94b8cf",
@@ -396,7 +395,7 @@ describe("Repositories (Integration)", () => {
         trashTime: new Date(), // deletedAt
       });
 
-      await notificationRepo.save(notifTrash);
+      await notificationRepo.saveMany([notifTrash]);
 
       const trashBefore = await notificationRepo.findByRecipient(
         "user-1",
@@ -468,35 +467,161 @@ describe("Repositories (Integration)", () => {
         await notificationRepo.findById("70000000-0000-4000-8000-000000000004"),
       ).not.toBeNull();
     });
+  });
 
-    it("saves the trash date of a notification moved to the trash", async () => {
-      const notif = new Notification({
-        id: "60000000-1234-5678-9012-36689f94b8cf",
+  describe("Writes of one notification and of preferences (NOT-07)", () => {
+    const ID = "60000000-1234-4678-9012-36689f94b8cf";
+    const unread = () =>
+      new Notification({
+        id: ID,
         recipientId: "user-1",
-        actorId: null,
+        actorId: "actor-1",
         templateKey: "key-1",
-        variables: {},
-        metadata: {},
+        variables: { title: "Hello", count: 2 },
+        metadata: { tags: ["a"] },
         read: false,
         readTime: null,
-        createdAt: new Date(),
+        createdAt: new Date("2026-12-01T10:00:00Z"),
+        eventId: "event-1",
       });
 
-      await notificationRepo.save(notif);
+    beforeEach(async () => {
+      await notificationRepo.saveMany([unread()]);
+    });
 
-      const foundBefore = await notificationRepo.findById(
-        "60000000-1234-5678-9012-36689f94b8cf",
+    it("answers the notification as saved, every field read back", async () => {
+      const marked = await notificationRepo.markAsRead(ID, "user-1");
+
+      expect(marked).toEqual(await notificationRepo.findById(ID));
+      expect(marked).toMatchObject({
+        id: ID,
+        recipientId: "user-1",
+        actorId: "actor-1",
+        templateKey: "key-1",
+        variables: { title: "Hello", count: 2 },
+        metadata: { tags: ["a"] },
+        isRead: true,
+        createdAt: new Date("2026-12-01T10:00:00Z"),
+        deletedAt: null,
+        eventId: "event-1",
+      });
+      expect(marked?.readAt).toBeInstanceOf(Date);
+    });
+
+    it("keeps the first date of a notification marked or trashed twice", async () => {
+      const read = await notificationRepo.markAsRead(ID, "user-1");
+      const trashed = await notificationRepo.moveToTrash(ID, "user-1");
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
+
+      expect((await notificationRepo.markAsRead(ID, "user-1"))?.readAt).toEqual(
+        read?.readAt,
       );
-      if (!foundBefore) throw new Error("The notification was not saved");
-      expect(foundBefore.deletedAt).toBeNull();
+      expect(
+        (await notificationRepo.moveToTrash(ID, "user-1"))?.deletedAt,
+      ).toEqual(trashed?.deletedAt);
+    });
 
-      foundBefore.moveToTrash();
-      await notificationRepo.save(foundBefore);
+    it("restores a notification from the trash", async () => {
+      await notificationRepo.moveToTrash(ID, "user-1");
 
-      const foundAfter = await notificationRepo.findById(
-        "60000000-1234-5678-9012-36689f94b8cf",
+      const restored = await notificationRepo.restore(ID, "user-1");
+
+      expect(restored?.deletedAt).toBeNull();
+      expect((await notificationRepo.findById(ID))?.deletedAt).toBeNull();
+    });
+
+    it("changes nothing for another recipient, and answers null", async () => {
+      expect(await notificationRepo.markAsRead(ID, "user-2")).toBeNull();
+      expect(await notificationRepo.moveToTrash(ID, "user-2")).toBeNull();
+      await notificationRepo.moveToTrash(ID, "user-1");
+      expect(await notificationRepo.restore(ID, "user-2")).toBeNull();
+
+      const row = await notificationRepo.findById(ID);
+      expect(row?.isRead).toBe(false);
+      expect(row?.deletedAt).toBeInstanceOf(Date);
+    });
+
+    it("keeps a notification in the trash when it is marked as read after", async () => {
+      await notificationRepo.moveToTrash(ID, "user-1");
+      await notificationRepo.markAsRead(ID, "user-1");
+
+      const row = await notificationRepo.findById(ID);
+      expect(row?.deletedAt).toBeInstanceOf(Date);
+      expect(row?.isRead).toBe(true);
+    });
+
+    it("keeps both changes when a mark and a move to the trash run at once", async () => {
+      for (let round = 0; round < 10; round += 1) {
+        await notificationRepo.restore(ID, "user-1");
+        await dataSource.query(
+          "UPDATE variamos.notifications SET is_read = false, read_at = NULL",
+        );
+
+        await Promise.all([
+          notificationRepo.markAsRead(ID, "user-1"),
+          notificationRepo.moveToTrash(ID, "user-1"),
+        ]);
+
+        const row = await notificationRepo.findById(ID);
+        expect(row?.isRead).toBe(true);
+        expect(row?.deletedAt).toBeInstanceOf(Date);
+      }
+    });
+
+    it("does not write again a notification deleted in the meantime", async () => {
+      await notificationRepo.moveToTrash(ID, "user-1");
+      await notificationRepo.emptyTrash("user-1");
+
+      expect(await notificationRepo.markAsRead(ID, "user-1")).toBeNull();
+      expect(await notificationRepo.restore(ID, "user-1")).toBeNull();
+      expect(await notificationRepo.moveToTrash(ID, "user-1")).toBeNull();
+      expect(await notificationRepo.findById(ID)).toBeNull();
+    });
+
+    it("creates the preferences at the first change, defaults for the rest", async () => {
+      const saved = await preferencesRepo.update("user-1", {
+        emailEnabled: false,
+      });
+
+      expect(saved).toEqual(new UserPreferences("user-1", false, true, []));
+      expect(await preferencesRepo.findByUserId("user-1")).toEqual(saved);
+    });
+
+    it("keeps two first changes sent at once, without a key conflict", async () => {
+      await Promise.all([
+        preferencesRepo.update("user-1", { emailEnabled: false }),
+        preferencesRepo.update("user-1", { mutedEventTypes: ["bug"] }),
+      ]);
+
+      expect(await preferencesRepo.findByUserId("user-1")).toEqual(
+        new UserPreferences("user-1", false, true, ["bug"]),
       );
-      expect(foundAfter?.deletedAt).toBeInstanceOf(Date);
+    });
+
+    it("writes only the fields given, the others keep their value", async () => {
+      await preferencesRepo.update("user-1", {
+        emailEnabled: false,
+        inAppEnabled: false,
+        mutedEventTypes: ["bug"],
+      });
+
+      await Promise.all([
+        preferencesRepo.update("user-1", { emailEnabled: true }),
+        preferencesRepo.update("user-1", { mutedEventTypes: [] }),
+      ]);
+
+      expect(await preferencesRepo.findByUserId("user-1")).toEqual(
+        new UserPreferences("user-1", true, false, []),
+      );
+    });
+
+    it("writes nothing without any field", async () => {
+      expect(await preferencesRepo.update("user-1", {})).toEqual(
+        UserPreferences.defaultsFor("user-1"),
+      );
+      expect(await preferencesRepo.findByUserId("user-1")).toBeNull();
     });
   });
 

@@ -40,7 +40,7 @@ export async function prepareDatabase(
   });
   if (!decision.allowed) {
     logger.warn(
-      `${decision.reason}: no migration. Set ${ALLOW_REMOTE_WRITES_VARIABLE}=true to allow them.`,
+      `${decision.reason}: no migration, no background job. Set ${ALLOW_REMOTE_WRITES_VARIABLE}=true to allow them.`,
     );
     return decision;
   }

@@ -84,7 +84,7 @@ All routes are prefixed with `/notifications`.
 *   **Template:** `templateKey` must name a row of `notification_templates`. The migrations add the templates of the platform (`admin_alert`, `review_assigned`, `project_created`, `test_template`) when they are missing. The title and body shown to the user are rendered by the interface (`variamos-components`), from `templateKey` and `variables`.
 *   **Send key (`eventId`, optional):** an id of your choice for this send, at most 128 characters. Send the same key again after a timeout or an error: a recipient who already received it gets nothing more, the others get it. Without a key, a repeated send is saved twice.
 *   **Mandatory (`mandatory`, optional, default `false`):** delivered even to a recipient who muted this template, for security alerts.
-*   **Response:** `201 Created`
+*   **Response:** `201 Created` with `{ "created": 2 }`: how many notifications this call created. A recipient who muted the template (unless `mandatory`), or who already holds the notification of this `eventId`, is not counted. The notifications themselves are not returned: their size would grow with the number of recipients.
 
 ### Get notifications
 *   **GET** `/`
@@ -99,7 +99,7 @@ All routes are prefixed with `/notifications`.
 
 ### Mark a notification as read
 *   **PATCH** `/:id/read`
-*   **Response:** `200 OK`
+*   **Response:** `200 OK` with the notification. Marking it again keeps the first `readAt`. `404` when the user of the token holds no notification with this id.
 
 ### Mark all as read
 *   **PATCH** `/read-all`
@@ -107,7 +107,7 @@ All routes are prefixed with `/notifications`.
 
 ### Move a notification to the trash
 *   **DELETE** `/:id`
-*   **Response:** `204 No Content`
+*   **Response:** `204 No Content`. Moving it again keeps the first trash date. `404` when the user of the token holds no notification with this id.
 
 ### Restore a notification from the trash
 *   **PATCH** `/:id/restore`
@@ -117,7 +117,9 @@ All routes are prefixed with `/notifications`.
 *   **DELETE** `/trash`
 *   **Response:** `204 No Content`
 
-The notifications kept in the trash for more than 30 days are deleted once a day, for every user (`TrashPurgeJob`, first run one minute after the start).
+Each of these changes is one SQL `UPDATE` of its own column, on the row of this id and of the user of the token: a mark and a move to the trash sent at the same time both stay, and a notification deleted in the meantime is not written again. A change of preferences writes only the fields sent, in one `INSERT … ON CONFLICT`.
+
+The notifications kept in the trash for more than 30 days are deleted once a day, for every user (`TrashPurgeJob`, first run one minute after the start). A service whose start refused to write on its database (a remote database, or the production one reached from a workstation) runs neither the migrations nor this purge.
 
 ### Get preferences
 *   **GET** `/preferences`

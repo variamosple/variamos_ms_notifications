@@ -2,7 +2,10 @@ import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { In, Repository } from "typeorm";
 import { UserPreferences } from "../../../../Domain/Entities/UserPreferences.js";
-import { IUserPreferencesRepository } from "../../../../Domain/Repositories/IUserPreferencesRepository.js";
+import type {
+  IUserPreferencesRepository,
+  PreferencesChanges,
+} from "../../../../Domain/Repositories/IUserPreferencesRepository.js";
 import { UserPreferencesEntity } from "../Entities/UserPreferencesEntity.js";
 import * as UserPreferencesMapper from "../Mappers/UserPreferencesMapper.js";
 
@@ -33,9 +36,29 @@ export class UserPreferencesTypeORMRepository
     return entities.map((e) => UserPreferencesMapper.toDomain(e));
   }
 
-  public async save(preferences: UserPreferences): Promise<UserPreferences> {
-    const entity = UserPreferencesMapper.toPersistence(preferences);
-    const savedEntity = await this.repository.save(entity);
-    return UserPreferencesMapper.toDomain(savedEntity);
+  public async update(
+    userId: string,
+    changes: PreferencesChanges,
+  ): Promise<UserPreferences> {
+    // INSERT … ON CONFLICT (user_id) DO UPDATE of the fields given only: a
+    // field left out takes its default on the first change, and keeps its
+    // value afterwards
+    const row = {
+      userId,
+      emailEnabled: changes.emailEnabled,
+      inAppEnabled: changes.inAppEnabled,
+      mutedEventTypes: changes.mutedEventTypes && [...changes.mutedEventTypes],
+    };
+    const { userId: _, ...fields } = row;
+    if (Object.values(fields).every((value) => value === undefined)) {
+      // Nothing to write: the saved preferences, or the defaults
+      return (
+        (await this.findByUserId(userId)) ?? UserPreferences.defaultsFor(userId)
+      );
+    }
+    // TypeORM leaves the undefined fields out of the statement
+    await this.repository.upsert(row, { conflictPaths: ["userId"] });
+    const saved = await this.repository.findOneOrFail({ where: { userId } });
+    return UserPreferencesMapper.toDomain(saved);
   }
 }

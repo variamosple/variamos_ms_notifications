@@ -141,7 +141,7 @@ describe("NotificationController HTTP contract", () => {
       expect(useCases.send.execute).not.toHaveBeenCalled();
     });
 
-    it("sends a valid notification with defaults filled in", async () => {
+    it("sends a valid notification with defaults filled in, and answers only the count", async () => {
       useCases.send.execute.mockResolvedValue([readNotification()]);
 
       const response = await http()
@@ -150,7 +150,7 @@ describe("NotificationController HTTP contract", () => {
         .send(body)
         .expect(HttpStatus.CREATED);
 
-      expect(response.body).toEqual([READ_NOTIFICATION_BODY]);
+      expect(response.body).toEqual({ created: 1 });
       expect(useCases.send.execute).toHaveBeenCalledWith({
         recipients: { userIds: ["user-1"] },
         templateKey: "welcome",

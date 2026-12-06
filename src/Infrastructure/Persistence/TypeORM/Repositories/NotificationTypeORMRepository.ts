@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { IsNull, LessThan, Not, ObjectLiteral, Repository } from "typeorm";
+import type { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity.js";
 import { Notification } from "../../../../Domain/Entities/Notification.js";
 import { requireRecipient } from "../../../../Domain/Errors/NotificationErrors.js";
 import type {
@@ -25,12 +26,6 @@ export class NotificationTypeORMRepository implements INotificationRepository {
     @InjectRepository(NotificationEntity)
     private readonly repository: Repository<NotificationEntity>,
   ) {}
-
-  public async save(notification: Notification): Promise<Notification> {
-    const entity = NotificationMapper.toPersistence(notification);
-    const savedEntity = await this.repository.save(entity);
-    return NotificationMapper.toDomain(savedEntity);
-  }
 
   public async saveMany(
     notifications: Notification[],
@@ -83,6 +78,32 @@ export class NotificationTypeORMRepository implements INotificationRepository {
       return null;
     }
     return NotificationMapper.toDomain(entity);
+  }
+
+  public async markAsRead(
+    id: string,
+    recipientId: string,
+  ): Promise<Notification | null> {
+    return await this.updateOwned(id, recipientId, {
+      isRead: true,
+      readAt: () => "COALESCE(read_at, now())",
+    });
+  }
+
+  public async moveToTrash(
+    id: string,
+    recipientId: string,
+  ): Promise<Notification | null> {
+    return await this.updateOwned(id, recipientId, {
+      deletedAt: () => "COALESCE(deleted_at, now())",
+    });
+  }
+
+  public async restore(
+    id: string,
+    recipientId: string,
+  ): Promise<Notification | null> {
+    return await this.updateOwned(id, recipientId, { deletedAt: null });
   }
 
   public async findByRecipient(
@@ -167,5 +188,52 @@ export class NotificationTypeORMRepository implements INotificationRepository {
       deletedAt: LessThan(cutoff),
     });
     return result.affected ?? 0;
+  }
+
+  /**
+   * One UPDATE of the given columns, on the row of this id and recipient
+   * only, which returns the row as saved (NOT-07). Unlike save(), it neither
+   * reads first, nor writes the other columns, nor inserts a row deleted in
+   * the meantime. The schema and the table come from the entity, as
+   * DATABASE_SCHEMA sets them.
+   */
+  private async updateOwned(
+    id: string,
+    recipientId: string,
+    values: QueryDeepPartialEntity<NotificationEntity>,
+  ): Promise<Notification | null> {
+    requireRecipient(recipientId);
+    const result = await this.repository
+      .createQueryBuilder()
+      .update()
+      .set(values)
+      .where({ id, recipientId })
+      .returning("*")
+      .execute();
+    const [entity] = this.entitiesOf(result.raw);
+    return entity ? NotificationMapper.toDomain(entity) : null;
+  }
+
+  /**
+   * The rows returned by PostgreSQL, under their column names, as entities:
+   * each column is read through the metadata of the entity, the way TypeORM
+   * reads the rows of a find().
+   */
+  private entitiesOf(raw: unknown): NotificationEntity[] {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const { columns } = this.repository.metadata;
+    const { driver } = this.repository.manager.connection;
+    return raw.map((row: Record<string, unknown>) => {
+      const entity = this.repository.create();
+      for (const column of columns) {
+        column.setEntityValue(
+          entity,
+          driver.prepareHydratedValue(row[column.databaseName], column),
+        );
+      }
+      return entity;
+    });
   }
 }

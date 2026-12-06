@@ -26,6 +26,7 @@ import {
   UserThrottlerGuard,
 } from "../Auth/RateLimitGuards.js";
 import { UserAccessGuard } from "../Auth/UserAccessGuard.js";
+import { AutomaticWritesGate } from "../Config/AutomaticWritesGate.js";
 import { NOTIFICATION_CONTROLLERS } from "../Controllers/notificationControllers.js";
 import {
   TRASH_PURGE_SCHEDULE,
@@ -141,6 +142,7 @@ import {
       inject: [NOTIFICATION_REPOSITORY],
     },
     { provide: TRASH_PURGE_SCHEDULE_TOKEN, useValue: TRASH_PURGE_SCHEDULE },
+    AutomaticWritesGate,
     TrashPurgeJob,
     {
       provide: EmptyTrashUseCase,
