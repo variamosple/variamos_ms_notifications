@@ -18,7 +18,7 @@ const SERVER_ENV = {
   DATABASE_USERNAME: "notifications",
   DATABASE_PASSWORD: "test-password",
   DATABASE_NAME: "notifications",
-  DATABASE_SCHEMA: "variamos",
+  DATABASE_SCHEMA: "variamos_notifications",
   DATABASE_SSL: "true",
 };
 
@@ -111,8 +111,8 @@ describe("validateEnv", () => {
   });
 
   it.each([
-    [undefined, "variamos"],
-    ["", "variamos"],
+    [undefined, "variamos_notifications"],
+    ["", "variamos_notifications"],
     ["other", "other"],
   ])("reads DATABASE_SCHEMA=%j as %s", (value, expected) => {
     stubEnv({ ...SERVER_ENV, DATABASE_SCHEMA: value });

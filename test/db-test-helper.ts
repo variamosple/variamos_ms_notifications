@@ -11,6 +11,10 @@ import {
   NOTIFICATIONS_MIGRATIONS_TABLE,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
 
+// The schema of the service (EV-142 P1): the default of DATABASE_SCHEMA, so
+// that the application started by the e2e tests finds the same tables
+export const TEST_SCHEMA = "variamos_notifications";
+
 export class DbTestHelper {
   private container!: StartedPostgreSqlContainer;
   private dataSource!: DataSource;
@@ -23,7 +27,8 @@ export class DbTestHelper {
       .withPassword("test_password")
       .start();
 
-    // Create a temporary connection to create the 'variamos' schema in the fresh test container
+    // The schema is created first, as the infrastructure does: the service
+    // never creates it
     const setupDataSource = new DataSource({
       type: "postgres",
       host: this.container.getHost(),
@@ -33,10 +38,10 @@ export class DbTestHelper {
       database: this.container.getDatabase(),
     });
     await setupDataSource.initialize();
-    await setupDataSource.query("CREATE SCHEMA IF NOT EXISTS variamos;");
+    await setupDataSource.query(`CREATE SCHEMA IF NOT EXISTS "${TEST_SCHEMA}"`);
     await setupDataSource.destroy();
 
-    // Initialize TypeORM DataSource targeting the 'variamos' schema
+    // TypeORM DataSource on that schema
     this.dataSource = new DataSource({
       type: "postgres",
       host: this.container.getHost(),
@@ -44,7 +49,7 @@ export class DbTestHelper {
       username: this.container.getUsername(),
       password: this.container.getPassword(),
       database: this.container.getDatabase(),
-      schema: "variamos",
+      schema: TEST_SCHEMA,
       entities: [
         NotificationEntity,
         NotificationTemplateEntity,
@@ -78,7 +83,7 @@ export class DbTestHelper {
     // The migrations table keeps its rows
     for (const entity of entities) {
       await this.dataSource.query(
-        `TRUNCATE TABLE "variamos"."${entity.tableName}" CASCADE;`,
+        `TRUNCATE TABLE "${TEST_SCHEMA}"."${entity.tableName}" CASCADE;`,
       );
     }
   }

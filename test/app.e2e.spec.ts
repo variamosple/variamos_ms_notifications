@@ -23,7 +23,7 @@ import {
 } from "../src/Infrastructure/Auth/AccessTokenVerifier.js";
 import { configureApplication } from "../src/Infrastructure/Config/configureApplication.js";
 import { NotificationTemplateEntity } from "../src/Infrastructure/Persistence/TypeORM/Entities/NotificationTemplateEntity.js";
-import { DbTestHelper } from "./db-test-helper.js";
+import { DbTestHelper, TEST_SCHEMA } from "./db-test-helper.js";
 
 /** What the gateway sends to a connected user, as far as these tests read it */
 type SocketNotification = {
@@ -84,7 +84,6 @@ describe("AppModule (e2e)", () => {
   beforeAll(async () => {
     dbHelper = new DbTestHelper();
     dataSource = await dbHelper.start();
-    await dataSource.query("CREATE SCHEMA IF NOT EXISTS variamos;");
 
     // Stubbed for the whole file, and given back after it (TST-NOTIF-11)
     const options = dataSource.options as PostgresOptions;
@@ -93,6 +92,9 @@ describe("AppModule (e2e)", () => {
     vi.stubEnv("DATABASE_USERNAME", options.username);
     vi.stubEnv("DATABASE_PASSWORD", options.password);
     vi.stubEnv("DATABASE_NAME", options.database);
+    // The default of the service, set here so that a local .env does not
+    // move the application to another schema than the helper's
+    vi.stubEnv("DATABASE_SCHEMA", TEST_SCHEMA);
     vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", internalToken);
   }, 60000);
 
@@ -186,7 +188,7 @@ describe("AppModule (e2e)", () => {
       expect(response.body).toEqual({ created: 1 });
       expect(
         await dataSource.query(
-          "SELECT recipient_id, is_read FROM variamos.notifications",
+          `SELECT recipient_id, is_read FROM "${TEST_SCHEMA}".notifications`,
         ),
       ).toEqual([{ recipient_id: "user-1", is_read: false }]);
     });
@@ -313,7 +315,7 @@ describe("AppModule (e2e)", () => {
       expect((await send(["user-1", "user-2"])).body).toEqual({ created: 1 });
       expect(
         await dataSource.query(
-          `SELECT recipient_id FROM variamos.notifications WHERE event_id = 'announcement-42' ORDER BY 1`,
+          `SELECT recipient_id FROM "${TEST_SCHEMA}".notifications WHERE event_id = 'announcement-42' ORDER BY 1`,
         ),
       ).toEqual([{ recipient_id: "user-1" }, { recipient_id: "user-2" }]);
     });
