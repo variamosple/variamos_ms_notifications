@@ -20,6 +20,15 @@ export interface NotificationResponse {
   deletedAt: Date | null;
 }
 
+/**
+ * POST /notifications: how many notifications the send created. Not the
+ * notifications themselves: their size grows with the recipients, and the
+ * sender reads none of it (NOT-05).
+ */
+export interface SendResponse {
+  created: number;
+}
+
 /** GET /notifications/counts: unread in the inbox, inbox, trash. */
 export interface CountsResponse {
   unread: number;
@@ -47,6 +56,10 @@ export const toNotificationResponse = (
   createdAt: notification.createdAt,
   deletedAt: notification.deletedAt,
 });
+
+export const toSendResponse = (
+  created: readonly Notification[],
+): SendResponse => ({ created: created.length });
 
 export const toPreferencesResponse = (
   preferences: UserPreferences,

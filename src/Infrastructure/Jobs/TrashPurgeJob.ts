@@ -9,6 +9,7 @@ import {
   PurgeTrashUseCase,
   TRASH_RETENTION_DAYS,
 } from "../../UseCases/PurgeTrashUseCase.js";
+import { AutomaticWritesGate } from "../Config/AutomaticWritesGate.js";
 
 export const TRASH_PURGE_SCHEDULE = {
   // Once the service has settled after a start
@@ -20,7 +21,9 @@ export const TRASH_PURGE_SCHEDULE_TOKEN = Symbol("TRASH_PURGE_SCHEDULE");
 
 /**
  * Empties the old trash once a day (ADM-N16). The timers do not keep the
- * process alive, and stop when the application shuts down.
+ * process alive, and stop when the application shuts down. Nothing is
+ * planned when the start refused to write on the database (NOT-03): a
+ * workstation linked to a remote database deletes nothing there.
  */
 @Injectable()
 export class TrashPurgeJob
@@ -33,9 +36,15 @@ export class TrashPurgeJob
     private readonly purgeTrash: PurgeTrashUseCase,
     @Inject(TRASH_PURGE_SCHEDULE_TOKEN)
     private readonly schedule: typeof TRASH_PURGE_SCHEDULE,
+    private readonly writes: AutomaticWritesGate,
   ) {}
 
   public onApplicationBootstrap(): void {
+    const writes = this.writes.current;
+    if (!writes.allowed) {
+      this.logger.warn(`No trash purge: ${writes.reason}.`);
+      return;
+    }
     this.plan(this.schedule.firstRunMs);
   }
 

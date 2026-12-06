@@ -14,7 +14,10 @@ import {
 import { Notification } from "../../Domain/Entities/Notification.js";
 import { UserPreferences } from "../../Domain/Entities/UserPreferences.js";
 import type { INotificationRepository } from "../../Domain/Repositories/INotificationRepository.js";
-import type { IUserPreferencesRepository } from "../../Domain/Repositories/IUserPreferencesRepository.js";
+import type {
+  IUserPreferencesRepository,
+  PreferencesChanges,
+} from "../../Domain/Repositories/IUserPreferencesRepository.js";
 import { DeleteNotificationUseCase } from "../../UseCases/DeleteNotificationUseCase.js";
 import { EmptyTrashUseCase } from "../../UseCases/EmptyTrashUseCase.js";
 import { GetInboxUseCase } from "../../UseCases/GetInboxUseCase.js";
@@ -37,16 +40,31 @@ import { NOTIFICATION_CONTROLLERS } from "./notificationControllers.js";
 class InMemoryNotifications implements INotificationRepository {
   public rows = new Map<string, Notification>();
 
-  public async save(n: Notification) {
-    this.rows.set(n.id, n);
-    return n;
-  }
   public async saveMany(list: Notification[]) {
     for (const n of list) this.rows.set(n.id, n);
     return list;
   }
   public async findById(id: string) {
     return this.rows.get(id) ?? null;
+  }
+  private owned(id: string, recipientId: string) {
+    const n = this.rows.get(id);
+    return n?.belongsTo(recipientId) ? n : null;
+  }
+  public async markAsRead(id: string, recipientId: string) {
+    const n = this.owned(id, recipientId);
+    n?.markAsRead();
+    return n;
+  }
+  public async moveToTrash(id: string, recipientId: string) {
+    const n = this.owned(id, recipientId);
+    n?.moveToTrash();
+    return n;
+  }
+  public async restore(id: string, recipientId: string) {
+    const n = this.owned(id, recipientId);
+    n?.restoreFromTrash();
+    return n;
   }
   public async findByRecipient(recipientId: string) {
     return [...this.rows.values()].filter((n) => n.recipientId === recipientId);
@@ -92,8 +110,15 @@ class InMemoryPreferences implements IUserPreferencesRepository {
   public async findByUserIds(userIds: string[]) {
     return userIds.flatMap((id) => this.rows.get(id) ?? []);
   }
-  public async save(preferences: UserPreferences) {
-    this.rows.set(preferences.userId, preferences);
+  public async update(userId: string, changes: PreferencesChanges) {
+    const saved = this.rows.get(userId);
+    const preferences = new UserPreferences(
+      userId,
+      changes.emailEnabled ?? saved?.emailEnabled ?? true,
+      changes.inAppEnabled ?? saved?.inAppEnabled ?? true,
+      [...(changes.mutedEventTypes ?? saved?.mutedEventTypes ?? [])],
+    );
+    this.rows.set(userId, preferences);
     return preferences;
   }
 }
@@ -299,8 +324,10 @@ describe("Notification ownership with an access token", () => {
   });
 
   it("reads only the token user's preferences", async () => {
-    preferences.rows.set("user-b", UserPreferences.defaultsFor("user-b"));
-    preferences.rows.get("user-b")?.disableEmail();
+    preferences.rows.set(
+      "user-b",
+      new UserPreferences("user-b", false, true, []),
+    );
 
     const response = await asUserA(
       http().get("/notifications/preferences?recipientId=user-b"),

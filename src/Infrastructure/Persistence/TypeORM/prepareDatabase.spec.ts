@@ -42,7 +42,7 @@ describe("prepareDatabase", () => {
     expect(database.runMigrations).not.toHaveBeenCalled();
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining(
-        "the database says it is the production database",
+        "the database says it is the production database: no migration, no background job.",
       ),
     );
   });

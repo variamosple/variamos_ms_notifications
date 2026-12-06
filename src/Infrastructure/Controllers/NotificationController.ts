@@ -22,7 +22,7 @@ import { CurrentPrincipal } from "../Auth/CurrentPrincipal.js";
 import { SkipRateLimits } from "../Auth/RateLimitGuards.js";
 import { SkipUserAccessCheck } from "../Auth/SkipUserAccessCheck.js";
 import { type InboxQuery, InboxQuerySchema } from "../DTOs/QueryDtos.js";
-import { toNotificationResponse } from "../DTOs/Responses.js";
+import { toNotificationResponse, toSendResponse } from "../DTOs/Responses.js";
 import type { SendNotificationDto } from "../DTOs/SendNotificationDto.js";
 import { SendNotificationSchema } from "../DTOs/SendNotificationDto.js";
 import { DomainErrorFilter } from "../Filters/DomainErrorFilter.js";
@@ -57,7 +57,7 @@ export class NotificationController {
       mandatory: dto.mandatory,
       eventId: dto.eventId,
     });
-    return sent.map(toNotificationResponse);
+    return toSendResponse(sent);
   }
 
   @Get()

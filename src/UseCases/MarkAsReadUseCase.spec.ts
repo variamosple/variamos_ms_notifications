@@ -6,6 +6,19 @@ import { MarkAsReadUseCase } from "./MarkAsReadUseCase.js";
 
 const owner = { userId: "user-1" };
 
+const saved = () =>
+  new Notification({
+    id: "id-1",
+    recipientId: "user-1",
+    actorId: null,
+    templateKey: "key-1",
+    variables: {},
+    metadata: {},
+    read: false,
+    readTime: null,
+    createdAt: new Date("2026-11-01T10:00:00Z"),
+  });
+
 describe("MarkAsReadUseCase", () => {
   let notificationRepo: MockProxy<INotificationRepository>;
   let useCase: MarkAsReadUseCase;
@@ -15,55 +28,24 @@ describe("MarkAsReadUseCase", () => {
     useCase = new MarkAsReadUseCase(notificationRepo);
   });
 
-  it("should throw an error if notification is not found", async () => {
-    notificationRepo.findById.mockResolvedValue(null);
-
-    await expect(useCase.execute("non-existent-id", owner)).rejects.toThrow(
-      "Notification with ID 'non-existent-id' not found",
-    );
-  });
-
-  it("should mark notification as read and save it", async () => {
-    const notif = new Notification({
-      id: "id-1",
-      recipientId: "user-1",
-      actorId: null,
-      templateKey: "key-1",
-      variables: {},
-      metadata: {},
-      read: false,
-      readTime: null,
-      createdAt: new Date(),
-    });
-
-    notificationRepo.findById.mockResolvedValue(notif);
-    notificationRepo.save.mockImplementation(async (n) => n);
+  it("marks the notification of its recipient as read, in one update", async () => {
+    const notification = saved();
+    notificationRepo.markAsRead.mockResolvedValue(notification);
 
     const result = await useCase.execute("id-1", owner);
 
-    expect(result.isRead).toBe(true);
-    expect(result.readAt).toBeInstanceOf(Date);
-    expect(notificationRepo.save).toHaveBeenCalledWith(notif);
+    // The recipient is part of the update: no read before it (NOT-07)
+    expect(notificationRepo.markAsRead).toHaveBeenCalledWith("id-1", "user-1");
+    expect(notificationRepo.findById).not.toHaveBeenCalled();
+    expect(result).toBe(notification);
   });
 
-  it("answers not found for the notification of another user", async () => {
-    const notif = new Notification({
-      id: "id-1",
-      recipientId: "user-1",
-      actorId: null,
-      templateKey: "key-1",
-      variables: {},
-      metadata: {},
-      read: false,
-      readTime: null,
-      createdAt: new Date(),
-    });
-    notificationRepo.findById.mockResolvedValue(notif);
+  it("answers not found when the user holds no notification with this id", async () => {
+    notificationRepo.markAsRead.mockResolvedValue(null);
 
     await expect(useCase.execute("id-1", { userId: "user-2" })).rejects.toThrow(
       "Notification with ID 'id-1' not found",
     );
-    expect(notificationRepo.save).not.toHaveBeenCalled();
-    expect(notif.isRead).toBe(false);
+    expect(notificationRepo.markAsRead).toHaveBeenCalledWith("id-1", "user-2");
   });
 });

@@ -1,6 +1,9 @@
 import { UserPreferences } from "../Domain/Entities/UserPreferences.js";
 import { requireRecipient } from "../Domain/Errors/NotificationErrors.js";
-import { IUserPreferencesRepository } from "../Domain/Repositories/IUserPreferencesRepository.js";
+import type {
+  IUserPreferencesRepository,
+  PreferencesChanges,
+} from "../Domain/Repositories/IUserPreferencesRepository.js";
 
 export interface UpdatePreferencesInput {
   emailEnabled?: boolean;
@@ -20,35 +23,30 @@ export class ManagePreferencesUseCase {
     return preferences;
   }
 
+  /**
+   * Saves only the fields given: the repository writes them in one
+   * statement, so that two changes sent at the same time both stay (NOT-07).
+   * Without any field, nothing is written.
+   */
   public async update(
     userId: string,
     input: UpdatePreferencesInput,
   ): Promise<UserPreferences> {
     const recipientId = requireRecipient(userId);
-    const preferences =
-      (await this.preferencesRepo.findByUserId(recipientId)) ??
-      UserPreferences.defaultsFor(recipientId);
-
-    if (input.emailEnabled !== undefined) {
-      if (input.emailEnabled) {
-        preferences.enableEmail();
-      } else {
-        preferences.disableEmail();
-      }
+    const changes: PreferencesChanges = {
+      ...(input.emailEnabled !== undefined && {
+        emailEnabled: input.emailEnabled,
+      }),
+      ...(input.inAppEnabled !== undefined && {
+        inAppEnabled: input.inAppEnabled,
+      }),
+      ...(input.mutedEventTypes !== undefined && {
+        mutedEventTypes: [...input.mutedEventTypes],
+      }),
+    };
+    if (Object.keys(changes).length === 0) {
+      return await this.get(recipientId);
     }
-
-    if (input.inAppEnabled !== undefined) {
-      if (input.inAppEnabled) {
-        preferences.enableInApp();
-      } else {
-        preferences.disableInApp();
-      }
-    }
-
-    if (input.mutedEventTypes !== undefined) {
-      preferences.muteOnly(input.mutedEventTypes);
-    }
-
-    return this.preferencesRepo.save(preferences);
+    return await this.preferencesRepo.update(recipientId, changes);
   }
 }

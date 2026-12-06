@@ -172,7 +172,7 @@ describe("AppModule (e2e)", () => {
       expect(response.status).toBe(HttpStatus.UNAUTHORIZED);
     });
 
-    it("POST /notifications should validate input using Zod and return 201 on success", async () => {
+    it("POST /notifications should validate input using Zod and answer 201 with the count only (NOT-05)", async () => {
       const response = await request(app.getHttpServer())
         .post("/notifications")
         .set("x-internal-token", internalToken)
@@ -183,9 +183,12 @@ describe("AppModule (e2e)", () => {
         })
         .expect(HttpStatus.CREATED);
 
-      expect(response.body).toHaveLength(1);
-      expect(response.body[0].recipientId).toBe("user-1");
-      expect(response.body[0].isRead).toBe(false);
+      expect(response.body).toEqual({ created: 1 });
+      expect(
+        await dataSource.query(
+          "SELECT recipient_id, is_read FROM variamos.notifications",
+        ),
+      ).toEqual([{ recipient_id: "user-1", is_read: false }]);
     });
 
     it("GET /notifications should retrieve inbox notifications paginated", async () => {
@@ -209,8 +212,9 @@ describe("AppModule (e2e)", () => {
     });
 
     it("DELETE /notifications/:id should move the notification to trash", async () => {
-      // 1. Create a notification
-      const createResponse = await request(app.getHttpServer())
+      // 1. Create a notification, found in the inbox: the send answers
+      // only how many it created (NOT-05)
+      await request(app.getHttpServer())
         .post("/notifications")
         .set("x-internal-token", internalToken)
         .send({
@@ -219,8 +223,11 @@ describe("AppModule (e2e)", () => {
           variables: { name: "Nathan" },
         })
         .expect(HttpStatus.CREATED);
-
-      const notifId = createResponse.body[0].id;
+      const created = await request(app.getHttpServer())
+        .get("/notifications")
+        .set(await asUser("user-1"))
+        .expect(HttpStatus.OK);
+      const notifId = created.body[0].id;
 
       // 2. Delete it
       await request(app.getHttpServer())
@@ -300,13 +307,10 @@ describe("AppModule (e2e)", () => {
           })
           .expect(HttpStatus.CREATED);
 
-      expect((await send(["user-1"])).body).toHaveLength(1);
-      // Repeated after a timeout, with one more recipient
-      const again = await send(["user-1", "user-2"]);
-
-      expect(
-        again.body.map((n: { recipientId: string }) => n.recipientId),
-      ).toEqual(["user-2"]);
+      expect((await send(["user-1"])).body).toEqual({ created: 1 });
+      // Repeated after a timeout, with one more recipient: only user-2's
+      // notification is created
+      expect((await send(["user-1", "user-2"])).body).toEqual({ created: 1 });
       expect(
         await dataSource.query(
           `SELECT recipient_id FROM variamos.notifications WHERE event_id = 'announcement-42' ORDER BY 1`,

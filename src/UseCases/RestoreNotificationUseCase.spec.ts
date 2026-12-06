@@ -4,7 +4,9 @@ import { Notification } from "../Domain/Entities/Notification.js";
 import { INotificationRepository } from "../Domain/Repositories/INotificationRepository.js";
 import { RestoreNotificationUseCase } from "./RestoreNotificationUseCase.js";
 
-const trashed = () =>
+const owner = { userId: "user-1" };
+
+const saved = () =>
   new Notification({
     id: "id-1",
     recipientId: "user-1",
@@ -15,7 +17,6 @@ const trashed = () =>
     read: false,
     readTime: null,
     createdAt: new Date("2026-11-01T10:00:00Z"),
-    trashTime: new Date("2026-11-02T10:00:00Z"),
   });
 
 describe("RestoreNotificationUseCase", () => {
@@ -24,33 +25,27 @@ describe("RestoreNotificationUseCase", () => {
 
   beforeEach(() => {
     notificationRepo = mock<INotificationRepository>();
-    notificationRepo.save.mockImplementation(async (n) => n);
     useCase = new RestoreNotificationUseCase(notificationRepo);
   });
 
-  it("takes the notification out of the trash and saves it", async () => {
-    notificationRepo.findById.mockResolvedValue(trashed());
+  it("takes the notification of its recipient out of the trash, in one update", async () => {
+    const notification = saved();
+    notificationRepo.restore.mockResolvedValue(notification);
 
-    const restored = await useCase.execute("id-1", { userId: "user-1" });
+    const result = await useCase.execute("id-1", owner);
 
-    expect(restored.deletedAt).toBeNull();
-    expect(notificationRepo.save).toHaveBeenCalledWith(restored);
+    // The recipient is part of the update: no read before it (NOT-07)
+    expect(notificationRepo.restore).toHaveBeenCalledWith("id-1", "user-1");
+    expect(notificationRepo.findById).not.toHaveBeenCalled();
+    expect(result).toBe(notification);
   });
 
-  it("answers not found for the notification of another user", async () => {
-    notificationRepo.findById.mockResolvedValue(trashed());
+  it("answers not found when the user holds no notification with this id", async () => {
+    notificationRepo.restore.mockResolvedValue(null);
 
     await expect(useCase.execute("id-1", { userId: "user-2" })).rejects.toThrow(
       "Notification with ID 'id-1' not found",
     );
-    expect(notificationRepo.save).not.toHaveBeenCalled();
-  });
-
-  it("answers not found for a notification that does not exist", async () => {
-    notificationRepo.findById.mockResolvedValue(null);
-
-    await expect(
-      useCase.execute("missing", { userId: "user-1" }),
-    ).rejects.toThrow("Notification with ID 'missing' not found");
+    expect(notificationRepo.restore).toHaveBeenCalledWith("id-1", "user-2");
   });
 });

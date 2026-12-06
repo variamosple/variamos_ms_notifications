@@ -33,61 +33,53 @@ describe("ManagePreferencesUseCase", () => {
     expect(result).toBe(existing);
   });
 
-  it("should update preferences and save them", async () => {
-    const existing = new UserPreferences("user-1", true, false, []);
-    preferencesRepo.findByUserId.mockResolvedValue(existing);
-    preferencesRepo.save.mockImplementation(async (prefs) => prefs);
+  it("writes only the fields given, without reading first (NOT-07)", async () => {
+    const saved = new UserPreferences("user-1", false, true, ["announcement"]);
+    preferencesRepo.update.mockResolvedValue(saved);
 
     const result = await useCase.update("user-1", {
       emailEnabled: false,
-      inAppEnabled: true,
       mutedEventTypes: ["announcement"],
     });
 
-    expect(result.emailEnabled).toBe(false);
-    expect(result.inAppEnabled).toBe(true);
-    expect(result.mutedEventTypes).toEqual(["announcement"]);
-    expect(preferencesRepo.save).toHaveBeenCalledWith(result);
+    expect(result).toBe(saved);
+    expect(preferencesRepo.update).toHaveBeenCalledWith("user-1", {
+      emailEnabled: false,
+      mutedEventTypes: ["announcement"],
+    });
+    expect(preferencesRepo.findByUserId).not.toHaveBeenCalled();
   });
 
-  it("should update preferences by enabling email and disabling in-app", async () => {
-    const existing = new UserPreferences("user-1", false, true, ["some_event"]);
-    preferencesRepo.findByUserId.mockResolvedValue(existing);
-    preferencesRepo.save.mockImplementation(async (prefs) => prefs);
+  it("passes every field given, false values included", async () => {
+    preferencesRepo.update.mockResolvedValue(
+      UserPreferences.defaultsFor("user-1"),
+    );
 
-    const result = await useCase.update("user-1", {
+    await useCase.update("user-1", {
       emailEnabled: true,
       inAppEnabled: false,
+      mutedEventTypes: [],
     });
 
-    expect(result.emailEnabled).toBe(true);
-    expect(result.inAppEnabled).toBe(false);
-    expect(result.mutedEventTypes).toEqual(["some_event"]);
-  });
-
-  it("should create new preferences on update if not found in database", async () => {
-    preferencesRepo.findByUserId.mockResolvedValue(null);
-    preferencesRepo.save.mockImplementation(async (prefs) => prefs);
-
-    const result = await useCase.update("user-new", {
-      emailEnabled: false,
-    });
-
-    expect(result.userId).toBe("user-new");
-    expect(result.emailEnabled).toBe(false);
-    expect(result.inAppEnabled).toBe(true);
-  });
-
-  it("should keep existing emailEnabled value if it is undefined in the input", async () => {
-    const existing = new UserPreferences("user-1", true, true, []);
-    preferencesRepo.findByUserId.mockResolvedValue(existing);
-    preferencesRepo.save.mockImplementation(async (prefs) => prefs);
-
-    const result = await useCase.update("user-1", {
+    expect(preferencesRepo.update).toHaveBeenCalledWith("user-1", {
+      emailEnabled: true,
       inAppEnabled: false,
+      mutedEventTypes: [],
     });
+  });
 
-    expect(result.emailEnabled).toBe(true);
-    expect(result.inAppEnabled).toBe(false);
+  it("writes nothing without any field, and answers the saved preferences", async () => {
+    const existing = new UserPreferences("user-1", false, true, []);
+    preferencesRepo.findByUserId.mockResolvedValue(existing);
+
+    const result = await useCase.update("user-1", {});
+
+    expect(result).toBe(existing);
+    expect(preferencesRepo.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses an empty user id", async () => {
+    await expect(useCase.update("", { emailEnabled: false })).rejects.toThrow();
+    expect(preferencesRepo.update).not.toHaveBeenCalled();
   });
 });

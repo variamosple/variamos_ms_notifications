@@ -6,15 +6,17 @@ export class DeleteNotificationUseCase {
   constructor(private readonly notificationRepo: INotificationRepository) {}
 
   /**
-   * Only the actor's own notification can be deleted; any other one answers
-   * "not found", so that its existence is not told.
+   * Moves the actor's own notification to the trash; any other one answers
+   * "not found", so that its existence is not told. The recipient is part of
+   * the update itself (NOT-07).
    */
   public async execute(id: string, actor: Principal): Promise<void> {
-    const notification = await this.notificationRepo.findById(id);
-    if (!notification?.belongsTo(actor.userId)) {
+    const notification = await this.notificationRepo.moveToTrash(
+      id,
+      actor.userId,
+    );
+    if (!notification) {
       throw new NotificationNotFoundError(id);
     }
-    notification.moveToTrash();
-    await this.notificationRepo.save(notification);
   }
 }

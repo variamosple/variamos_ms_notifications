@@ -7,15 +7,20 @@ const FORMER_KEYS: Readonly<Record<string, string>> = {
   system_alert: "admin_alert",
 };
 
+/**
+ * The preferences of a user, as saved. They change only through
+ * IUserPreferencesRepository.update, which writes the fields given in one
+ * statement (NOT-07).
+ */
 export class UserPreferences {
-  private muted: string[];
+  private readonly muted: readonly string[];
 
   // The muted event types are template keys (Notification.templateKey)
   constructor(
     public readonly userId: string,
-    private email: boolean,
-    private inApp: boolean,
-    mutedEventTypes: string[],
+    private readonly email: boolean,
+    private readonly inApp: boolean,
+    mutedEventTypes: readonly string[],
   ) {
     this.muted = [...mutedEventTypes];
   }
@@ -39,35 +44,5 @@ export class UserPreferences {
 
   public isMuted(eventType: string): boolean {
     return this.muted.some((key) => (FORMER_KEYS[key] ?? key) === eventType);
-  }
-
-  public enableEmail(): void {
-    this.email = true;
-  }
-
-  public disableEmail(): void {
-    this.email = false;
-  }
-
-  public enableInApp(): void {
-    this.inApp = true;
-  }
-
-  public disableInApp(): void {
-    this.inApp = false;
-  }
-
-  public muteEventType(eventType: string): void {
-    if (!this.muted.includes(eventType)) {
-      this.muted.push(eventType);
-    }
-  }
-
-  public unmuteEventType(eventType: string): void {
-    this.muted = this.muted.filter((t) => t !== eventType);
-  }
-
-  public muteOnly(eventTypes: string[]): void {
-    this.muted = [...eventTypes];
   }
 }
