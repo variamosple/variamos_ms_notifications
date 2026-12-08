@@ -128,11 +128,18 @@ export class SendNotificationUseCase {
     // batch stops the dispatch; the batches before it stay saved and sent.
     // Sent again with its key, the dispatch completes the recipients left
     // out, and gives nothing again to the others: saveMany leaves them out.
+    // A mandatory notification (security alert of the admin) is always sent
+    // in real time, even to a recipient who turned "In-app" off: the screen
+    // says security alerts are always delivered (NOT-17, decided on
+    // 2026-12-08).
     const createdNotifications: Notification[] = [];
     for (const batch of chunks(notifications, DISPATCH_BATCH_SIZE)) {
       const saved = await this.notificationRepo.saveMany(batch);
       for (const notification of saved) {
-        if (preferencesOf(notification.recipientId).inAppEnabled) {
+        if (
+          input.mandatory === true ||
+          preferencesOf(notification.recipientId).inAppEnabled
+        ) {
           await this.notificationChannel.send(notification);
         }
       }

@@ -339,6 +339,36 @@ describe("SendNotificationUseCase", () => {
     expect(notificationChannel.send).not.toHaveBeenCalled();
   });
 
+  // Rule decided on 2026-12-08: "security alerts are always delivered" holds
+  // for the real-time channel too (NOT-17)
+  it("sends a mandatory notification in real time even if inAppEnabled is false (NOT-17)", async () => {
+    templateRepo.findByKey.mockResolvedValue(
+      new NotificationTemplate("admin_alert", "Alert", "Body", new Date()),
+    );
+    preferencesRepo.findByUserIds.mockResolvedValue([
+      new UserPreferences("user-1", true, false, []),
+      new UserPreferences("user-2", true, false, ["admin_alert"]),
+    ]);
+    notificationRepo.saveMany.mockImplementation(async (batch) => batch);
+
+    const result = await useCase.execute({
+      recipients: { userIds: ["user-1", "user-2"] },
+      templateKey: "admin_alert",
+      variables: {},
+      metadata: {},
+      mandatory: true,
+    });
+
+    expect(result.map((n) => n.recipientId)).toEqual(["user-1", "user-2"]);
+    expect(notificationChannel.send).toHaveBeenCalledTimes(2);
+    expect(notificationChannel.send).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientId: "user-1" }),
+    );
+    expect(notificationChannel.send).toHaveBeenCalledWith(
+      expect.objectContaining({ recipientId: "user-2" }),
+    );
+  });
+
   describe("key of the send (EV-99, CA-NT-05)", () => {
     beforeEach(() => {
       templateRepo.findByKey.mockResolvedValue(

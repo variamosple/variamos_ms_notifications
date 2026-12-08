@@ -1,7 +1,7 @@
 import { Logger } from "@nestjs/common";
 import type { Response } from "express";
 import type { DataSource } from "typeorm";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { HealthController } from "./HealthController.js";
 
 interface HealthJsonResult {
@@ -16,15 +16,14 @@ interface HealthJsonResult {
       status: string;
       latencyMs: number;
     };
-    memory: {
-      usedMb: number;
-      totalMb: number;
-      percentage: number;
-    };
   };
 }
 
 describe("HealthController", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("should return UP when database query succeeds", async () => {
     const mockDataSource = {
       query: vi.fn().mockResolvedValue([{ "?column?": 1 }]),
@@ -52,11 +51,8 @@ describe("HealthController", () => {
     expect(jsonResult.status).toBe("UP");
     expect(jsonResult.serviceName).toBe("variamos_ms_notifications");
     expect(jsonResult.checks.database.status).toBe("UP");
-    // Share of the memory in use, in percent with one decimal
-    const { percentage } = jsonResult.checks.memory;
-    expect(percentage).toBeGreaterThan(0);
-    expect(percentage).toBeLessThanOrEqual(100);
-    expect(Number(percentage.toFixed(1))).toBe(percentage);
+    // The public route gives no memory of the host (NOT-12)
+    expect(Object.keys(jsonResult.checks)).toEqual(["database"]);
   });
 
   it("should return DEGRADED with 503 when database query fails, without the driver message", async () => {
@@ -130,4 +126,23 @@ describe("HealthController", () => {
       warn.mockRestore();
     },
   );
+
+  // The check after each deployment compares version with the commit it
+  // pushed (NOT-12)
+  it.each([
+    ["the commit of the image", "4f2c9e1a", "4f2c9e1a"],
+    ["unknown without a commit", "", "unknown"],
+  ])("gives as version %s", async (_case, appVersion, expected) => {
+    vi.stubEnv("APP_VERSION", appVersion);
+    vi.stubEnv("npm_package_version", "0.0.1");
+    const controller = new HealthController({
+      query: vi.fn().mockResolvedValue([{ "?column?": 1 }]),
+    } as unknown as DataSource);
+    const json = vi.fn();
+    const status = vi.fn().mockReturnValue({ json });
+
+    await controller.getHealth({ status } as unknown as Response);
+
+    expect(json.mock.calls[0]?.[0]).toMatchObject({ version: expected });
+  });
 });
