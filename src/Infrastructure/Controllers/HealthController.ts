@@ -1,10 +1,20 @@
-import os from "node:os";
 import { Controller, Get, HttpStatus, Logger, Res } from "@nestjs/common";
 import { InjectDataSource } from "@nestjs/typeorm";
 import type { Response } from "express";
 import { DataSource } from "typeorm";
 import { SkipRateLimits } from "../Auth/RateLimitGuards.js";
 import { SkipUserAccessCheck } from "../Auth/SkipUserAccessCheck.js";
+
+/**
+ * The commit the image was built from: APP_VERSION, set by the Dockerfile
+ * from the build argument GIT_SHA that the deployment passes. "unknown"
+ * outside such an image: npm_package_version is set by npm only, and the
+ * container runs node directly (NOT-12).
+ */
+function deployedVersion(): string {
+  const version = process.env.APP_VERSION?.trim();
+  return version ? version : "unknown";
+}
 
 @Controller("health")
 @SkipUserAccessCheck()
@@ -37,19 +47,13 @@ export class HealthController {
       this.logger.warn(`Database check failed: ${reason}`);
     }
 
-    const totalMemory = os.totalmem();
-    const freeMemory = os.freemem();
-    const usedMemory = totalMemory - freeMemory;
-
+    // No memory figure: os.totalmem() and os.freemem() give the host's,
+    // not the container's, on a public route; the monitoring reads the
+    // container's from Docker (NOT-12)
     const checks = {
       database: {
         status: dbStatus,
         latencyMs: dbLatencyMs,
-      },
-      memory: {
-        usedMb: Math.round(usedMemory / (1024 * 1024)),
-        totalMb: Math.round(totalMemory / (1024 * 1024)),
-        percentage: Number(((usedMemory / totalMemory) * 100).toFixed(1)),
       },
     };
 
@@ -60,7 +64,7 @@ export class HealthController {
     res.status(statusCode).json({
       status: overallStatus,
       serviceName: "variamos_ms_notifications",
-      version: process.env.npm_package_version || "1.0.0",
+      version: deployedVersion(),
       uptimeSeconds: Math.floor((Date.now() - this.startTime) / 1000),
       timestamp: new Date().toISOString(),
       responseTimeMs: Date.now() - reqStart,

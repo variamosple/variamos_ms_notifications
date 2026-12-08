@@ -19,6 +19,9 @@
 #   value. Not passed, it would be an empty string, without error.
 # - This repository sends no value: its token, shared with the admin, and its
 #   port stay on the server (ADR-0004).
+# - The commit goes into the image as the build argument GIT_SHA, which
+#   /health gives as its version; the job "version" then checks that the
+#   service answers with this very commit (NOT-12).
 name: variamos_ms_notifications-main-aws-image
 
 on:
@@ -39,6 +42,8 @@ jobs:
       image: variamos_ms_notifications
       service: variamos_ms_notifications
       scan: block
+      build-args: |
+        GIT_SHA=${{ github.sha }}
       health-url: https://app.variamos.com/variamos_ms_notifications/health
       health-name: variamos_ms_notifications
     secrets:
@@ -46,3 +51,26 @@ jobs:
       ACRUSERPASSWORD_DOKCERHUB: ${{ secrets.ACRUSERPASSWORD_DOKCERHUB }}
       AWS_HOST: ${{ secrets.AWS_HOST }}
       VARIAMOS_AWS_PEM: ${{ secrets.VARIAMOS_AWS_PEM }}
+
+  # The deploy job found the new container UP through nginx; this checks it
+  # runs the commit of this run, not an image built from another one
+  version:
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the deployed version is this commit
+        env:
+          HEALTH_URL: https://app.variamos.com/variamos_ms_notifications/health
+          EXPECTED: ${{ github.sha }}
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            version=$(curl -sS --max-time 10 "$HEALTH_URL" | jq -r '.version // empty' || true)
+            if [ "$version" = "$EXPECTED" ]; then
+              echo "variamos_ms_notifications runs $version"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::/health gives version '${version}', not the commit $EXPECTED of this run"
+          exit 1
