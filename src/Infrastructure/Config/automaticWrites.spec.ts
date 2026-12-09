@@ -3,6 +3,7 @@ import {
   type DatabaseTarget,
   decideAutomaticWrites,
   isLocalDatabaseHost,
+  refuseStart,
 } from "./automaticWrites.js";
 
 describe("isLocalDatabaseHost", () => {
@@ -130,4 +131,50 @@ describe("decideAutomaticWrites", () => {
       decideAutomaticWrites({ ...workstation, databaseEnvironment: "kit" }),
     ).toEqual({ allowed: true });
   });
+});
+
+describe("refuseStart", () => {
+  const marked: DatabaseTarget = {
+    nodeEnv: "development",
+    host: "localhost",
+    databaseEnvironment: "production",
+    allowRemote: undefined,
+  };
+
+  it.each(["development", "test", ""])(
+    "refuses the production database when NODE_ENV is %j (NOT-16)",
+    (nodeEnv) => {
+      expect(refuseStart({ ...marked, nodeEnv })).toBe(
+        `the database says it is the production database, and NODE_ENV is ${JSON.stringify(nodeEnv)}, not "production"`,
+      );
+    },
+  );
+
+  it("refuses it on a remote host too", () => {
+    expect(refuseStart({ ...marked, host: "db.example.org" })).not.toBeNull();
+  });
+
+  it("lets production start on its database", () => {
+    expect(refuseStart({ ...marked, nodeEnv: "production" })).toBeNull();
+  });
+
+  it("lets the explicit variable start a workstation on it", () => {
+    expect(refuseStart({ ...marked, allowRemote: "true" })).toBeNull();
+  });
+
+  it.each(["false", "1", ""])(
+    "keeps refusing when the variable is %j instead of true",
+    (allowRemote) => {
+      expect(refuseStart({ ...marked, allowRemote })).not.toBeNull();
+    },
+  );
+
+  it.each([null, "kit", "staging"])(
+    "lets a database that does not say production start (%j)",
+    (databaseEnvironment) => {
+      expect(
+        refuseStart({ ...marked, host: "db.example.org", databaseEnvironment }),
+      ).toBeNull();
+    },
+  );
 });
