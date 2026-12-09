@@ -28,21 +28,41 @@ describe("prepareDatabase", () => {
     expect(log.warn).not.toHaveBeenCalled();
   });
 
-  it("does not migrate the production database reached through a tunnel", async () => {
-    const database = fakeDatabase("production");
+  it.each([
+    ["development", { NODE_ENV: "development" }],
+    ["absent", {}],
+  ])(
+    "refuses to start on the production database when NODE_ENV is %s (NOT-16)",
+    async (_label, nodeEnv) => {
+      const database = fakeDatabase("production");
+
+      await expect(
+        prepareDatabase(
+          database as never,
+          { ...nodeEnv, DATABASE_HOST: "localhost" },
+          logger(),
+        ),
+      ).rejects.toThrow(
+        /the database says it is the production database, and NODE_ENV is .*: the service does not start/,
+      );
+      expect(database.runMigrations).not.toHaveBeenCalled();
+    },
+  );
+
+  it("starts without migrating a remote database that does not say it is production", async () => {
+    const database = fakeDatabase(null);
     const log = logger();
 
     const decision = await prepareDatabase(
       database as never,
-      { NODE_ENV: "development", DATABASE_HOST: "localhost" },
+      { NODE_ENV: "development", DATABASE_HOST: "db.example.org" },
       log,
     );
 
     expect(decision.allowed).toBe(false);
-    expect(database.runMigrations).not.toHaveBeenCalled();
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining(
-        "the database says it is the production database: no migration, no background job.",
+        "the database host is not on this machine: no migration, no background job.",
       ),
     );
   });

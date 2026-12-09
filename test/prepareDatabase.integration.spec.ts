@@ -74,11 +74,12 @@ describe("prepareDatabase on PostgreSQL", () => {
     }
   });
 
-  it("leaves the marked database untouched on a workstation", async () => {
+  it("refuses to start on the marked database from a workstation, and leaves it untouched", async () => {
     const dataSource = await connect();
     try {
-      const decision = await prepareDatabase(dataSource, workstation, logger());
-      expect(decision.allowed).toBe(false);
+      await expect(
+        prepareDatabase(dataSource, workstation, logger()),
+      ).rejects.toThrow("the service does not start");
     } finally {
       await dataSource.destroy();
     }

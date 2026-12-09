@@ -11,8 +11,9 @@ import { prepareDatabase } from "./Infrastructure/Persistence/TypeORM/prepareDat
 async function bootstrap(): Promise<void> {
   const config = validateEnv();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  // No request is served on a schema that failed to migrate. The decision
-  // is kept for the background jobs, which app.listen starts (NOT-03)
+  // No request is served on a schema that failed to migrate, nor on the
+  // production database outside production (NOT-16). The decision is kept
+  // for the background jobs, which app.listen starts (NOT-03)
   const writes = await prepareDatabase(
     app.get(DataSource),
     process.env,
