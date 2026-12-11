@@ -26,6 +26,7 @@
     "find-deadcode": "knip",
     "spell": "cspell --no-progress --dot --gitignore \"**/*.{ts,js,cjs,mjs,json,jsonc,md,yml,yaml,sh}\" \"**/Dockerfile*\"",
     "check-updates": "taze",
+    "commitlint": "commitlint",
     "prepare": "husky"
   },
   "dependencies": {
