@@ -49,6 +49,16 @@ describe("prepareDatabase", () => {
     },
   );
 
+  it("shows an absent NODE_ENV as an empty one", async () => {
+    await expect(
+      prepareDatabase(
+        fakeDatabase("production") as never,
+        { DATABASE_HOST: "localhost" },
+        logger(),
+      ),
+    ).rejects.toThrow('NODE_ENV is "", not "production"');
+  });
+
   it("starts without migrating a remote database that does not say it is production", async () => {
     const database = fakeDatabase(null);
     const log = logger();
@@ -77,6 +87,21 @@ describe("prepareDatabase", () => {
     );
 
     expect(database.runMigrations).not.toHaveBeenCalled();
+  });
+
+  it("takes a database without host for a local one, and migrates it", async () => {
+    const database = fakeDatabase(null);
+    const log = logger();
+
+    const decision = await prepareDatabase(
+      database as never,
+      { NODE_ENV: "development", DATABASE_HOST: "" },
+      log,
+    );
+
+    expect(decision.allowed).toBe(true);
+    expect(database.runMigrations).toHaveBeenCalledOnce();
+    expect(log.warn).not.toHaveBeenCalled();
   });
 
   it("migrates in production, whatever the database says", async () => {

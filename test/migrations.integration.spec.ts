@@ -17,10 +17,16 @@ import { INBOX_INDEX } from "../src/Infrastructure/Persistence/TypeORM/Migration
 import { EVENT_RECIPIENT_INDEX } from "../src/Infrastructure/Persistence/TypeORM/Migrations/1794268800000-NotificationEventId.js";
 import { PLATFORM_TEMPLATES } from "../src/Infrastructure/Persistence/TypeORM/Migrations/1794268800001-NotificationTemplates.js";
 import {
+  PURGE_INDEX,
+  TRASH_INDEX,
+  TrashIndexes1796947200000,
+} from "../src/Infrastructure/Persistence/TypeORM/Migrations/1796947200000-TrashIndexes.js";
+import {
   NOTIFICATIONS_MIGRATIONS,
   NOTIFICATIONS_MIGRATIONS_TABLE,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
 import { qualifiedName } from "../src/Infrastructure/Persistence/TypeORM/Migrations/qualifiedName.js";
+import { POSTGRES_IMAGE } from "./postgres-image.js";
 
 const ENTITIES = [
   NotificationEntity,
@@ -28,11 +34,19 @@ const ENTITIES = [
   UserPreferencesEntity,
 ];
 
+// Production before T-07: tables created by hand, no migrations table
 const productionSchema = (schema: string) =>
   readFileSync(
     new URL("./fixtures/production-schema-2026-10-18.sql", import.meta.url),
     "utf8",
   ).replaceAll("variamos.", `"${schema}".`);
+
+// Production after EV-142 P1, with its four migrations (NOT-15)
+const productionSchemaAfterP1 = (schema: string) =>
+  readFileSync(
+    new URL("./fixtures/production-schema-2026-12-11.sql", import.meta.url),
+    "utf8",
+  ).replaceAll("variamos_notifications.", `"${schema}".`);
 
 describe("Schema migrations (Integration)", () => {
   let container: StartedPostgreSqlContainer;
@@ -105,11 +119,11 @@ describe("Schema migrations (Integration)", () => {
   });
 
   beforeAll(async () => {
-    // Production runs PostgreSQL 14
-    container = await new PostgreSqlContainer("postgres:14-alpine").start();
+    // The PostgreSQL of production (NOT-19)
+    container = await new PostgreSqlContainer(POSTGRES_IMAGE).start();
     const admin = await connect("public");
     await admin.query(
-      'CREATE SCHEMA "fresh"; CREATE SCHEMA "legacy"; CREATE SCHEMA "rerun"',
+      'CREATE SCHEMA "fresh"; CREATE SCHEMA "legacy"; CREATE SCHEMA "rerun"; CREATE SCHEMA "today"',
     );
   }, 60000);
 
@@ -130,6 +144,7 @@ describe("Schema migrations (Integration)", () => {
       "InboxIndex1793577600000",
       "NotificationEventId1794268800000",
       "NotificationTemplates1794268800001",
+      "TrashIndexes1796947200000",
     ]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(await tablesOf(dataSource, "fresh")).toEqual([
@@ -151,7 +166,6 @@ describe("Schema migrations (Integration)", () => {
   });
 
   it("leaves the production tables and their rows untouched", async () => {
-    // Production before T-07: tables created by hand, no migrations table
     const before = await connect("legacy", { migrations: [] });
     await before.query(productionSchema("legacy"));
     await before.query(
@@ -169,11 +183,18 @@ describe("Schema migrations (Integration)", () => {
     await before.destroy();
 
     const dataSource = await connect("legacy");
-    expect(await dataSource.runMigrations()).toHaveLength(4);
+    expect(await dataSource.runMigrations()).toHaveLength(
+      NOTIFICATIONS_MIGRATIONS.length,
+    );
 
     // The same tables and rows; only the inbox index, the send key column
-    // and its index are new
-    const added = [INBOX_INDEX, EVENT_RECIPIENT_INDEX];
+    // and its index, and the indexes of the trash are new
+    const added = [
+      INBOX_INDEX,
+      EVENT_RECIPIENT_INDEX,
+      PURGE_INDEX,
+      TRASH_INDEX,
+    ];
     const structureAfter = await structureOf(dataSource, "legacy");
     expect(
       structureAfter.indexes.map((i: { indexname: string }) => i.indexname),
@@ -232,6 +253,29 @@ describe("Schema migrations (Integration)", () => {
     );
   });
 
+  it("on the schema of production today, applies only the later migrations", async () => {
+    const before = await connect("today", { migrations: [] });
+    await before.query(productionSchemaAfterP1("today"));
+    await before.destroy();
+
+    const dataSource = await connect("today");
+    expect((await dataSource.runMigrations()).map((m) => m.name)).toEqual([
+      "TrashIndexes1796947200000",
+    ]);
+    expect(await pendingSchemaChanges(dataSource)).toEqual([]);
+    expect(await structureOf(dataSource, "today")).toEqual(
+      await structureOf(await connect("fresh"), "fresh"),
+    );
+
+    // Replayed, the migration changes nothing and does not fail
+    const runner = dataSource.createQueryRunner();
+    await new TrashIndexes1796947200000().up(runner);
+    await runner.release();
+    expect(await structureOf(dataSource, "today")).toEqual(
+      await structureOf(await connect("fresh"), "fresh"),
+    );
+  });
+
   it("applies each migration once", async () => {
     const first = await connect("rerun");
     await first.runMigrations();
@@ -267,6 +311,12 @@ describe("Schema migrations (Integration)", () => {
       );
     expect(await indexes(INBOX_INDEX)).toHaveLength(1);
     expect(await indexes(EVENT_RECIPIENT_INDEX)).toHaveLength(1);
+    expect(await indexes(PURGE_INDEX)).toHaveLength(1);
+    expect(await indexes(TRASH_INDEX)).toHaveLength(1);
+
+    await dataSource.undoLastMigration();
+    expect(await indexes(PURGE_INDEX)).toEqual([]);
+    expect(await indexes(TRASH_INDEX)).toEqual([]);
 
     // The templates stay: they may have been there before
     await dataSource.undoLastMigration();

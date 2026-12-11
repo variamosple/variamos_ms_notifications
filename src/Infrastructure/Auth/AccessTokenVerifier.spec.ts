@@ -39,6 +39,9 @@ describe("bearerToken", () => {
   it.each([
     ["Bearer abc.def.ghi", "abc.def.ghi"],
     ["bearer   abc", "abc"],
+    ["  Bearer abc  ", "abc"],
+    ["Token Bearer abc", null],
+    ["Bearer abc def", null],
     ["Basic abc", null],
     ["Bearer", null],
     [undefined, null],

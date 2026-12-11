@@ -26,6 +26,14 @@ import { JsonValue } from "../../../../Domain/Entities/JsonValue.js";
   unique: true,
   where: "(event_id IS NOT NULL)",
 })
+// The purge and the trash, trashed rows only (migration
+// TrashIndexes1796947200000, NOT-20)
+@Index("idx_notifications_purge", ["deletedAt"], {
+  where: "(deleted_at IS NOT NULL)",
+})
+@Index("idx_notifications_trash", ["recipientId", "createdAt"], {
+  where: "(deleted_at IS NOT NULL)",
+})
 export class NotificationEntity {
   @PrimaryColumn({
     type: "uuid",

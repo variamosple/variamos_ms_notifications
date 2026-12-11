@@ -707,5 +707,123 @@ describe("Repositories (Integration)", () => {
       expect(times).toEqual([...times].sort((a, b) => b - a));
       expect(new Set(pages.flat().map((n) => n.id)).size).toBe(25);
     });
+
+    // Rows of the same instant: the id breaks the tie, so each one appears
+    // on one page only, always the same (NOT-14)
+    it.each([
+      ["inbox", null],
+      ["trash", new Date("2026-10-02T00:00:00Z")],
+    ] as const)(
+      "pages the %s by id when the rows have the same time",
+      async (folder, trashTime) => {
+        const createdAt = new Date("2026-10-01T00:00:00Z");
+        const ids = Array.from(
+          { length: 25 },
+          (_, i) => `${String(i).padStart(8, "0")}-1234-4678-9012-36689f94b8cf`,
+        );
+        // Saved out of order: without the tie-break, the rows would come
+        // back in the order PostgreSQL holds them
+        const saved = ids.map((_, i) => ids[(i * 7) % ids.length] as string);
+        await notificationRepo.saveMany(
+          saved.map(
+            (id) =>
+              new Notification({
+                id,
+                recipientId: "user-t",
+                actorId: null,
+                templateKey: "key-1",
+                variables: {},
+                metadata: {},
+                read: false,
+                readTime: null,
+                createdAt,
+                trashTime,
+              }),
+          ),
+        );
+
+        const read = () =>
+          Promise.all(
+            [1, 2, 3].map((page) =>
+              notificationRepo.findByRecipient("user-t", page, 10, folder),
+            ),
+          );
+        const pages = await read();
+
+        expect(pages.flat().map((n) => n.id)).toEqual([...ids].reverse());
+        expect(await read()).toEqual(pages);
+      },
+    );
+  });
+
+  // The purge and the trash read trashed rows only: each has its index
+  // (NOT-20). Sequential scans are turned off so that the plan shows which
+  // index can serve the query, whatever the size of the test table.
+  describe("Indexes of the trash (NOT-20)", () => {
+    const planOf = async (sql: string, parameters: unknown[]) => {
+      const runner = dataSource.createQueryRunner();
+      try {
+        await runner.startTransaction();
+        await runner.query("SET LOCAL enable_seqscan = off");
+        const rows: { "QUERY PLAN": string }[] = await runner.query(
+          `EXPLAIN ${sql}`,
+          parameters,
+        );
+        return rows.map((row) => row["QUERY PLAN"]).join("\n");
+      } finally {
+        await runner.rollbackTransaction();
+        await runner.release();
+      }
+    };
+
+    // As in production: most rows in the inbox, a few in the trash, and
+    // only the oldest of those past the purge date
+    beforeEach(async () => {
+      const trashTime = (i: number) => {
+        if (i % 20 !== 0) return null;
+        return i % 200 === 0
+          ? new Date("2026-09-05T00:00:00Z")
+          : new Date("2026-10-30T00:00:00Z");
+      };
+      await notificationRepo.saveMany(
+        Array.from(
+          { length: 2000 },
+          (_, i) =>
+            new Notification({
+              id: `${String(i).padStart(8, "0")}-1234-4678-9012-36689f94b8cf`,
+              recipientId: `user-${Math.floor(i / 400).toString()}`,
+              actorId: null,
+              templateKey: "key-1",
+              variables: {},
+              metadata: {},
+              read: false,
+              readTime: null,
+              createdAt: new Date(Date.UTC(2026, 8, 1, 0, i)),
+              trashTime: trashTime(i),
+            }),
+        ),
+      );
+      await dataSource.query(`ANALYZE "${TEST_SCHEMA}"."notifications"`);
+    });
+
+    it("purges through the index of the trashed rows", async () => {
+      expect(
+        await planOf(
+          `DELETE FROM "${TEST_SCHEMA}"."notifications" WHERE "deleted_at" < $1`,
+          [new Date("2026-10-24T00:00:00Z")],
+        ),
+      ).toContain("idx_notifications_purge");
+    });
+
+    it("reads a trash through its own index", async () => {
+      expect(
+        await planOf(
+          `SELECT * FROM "${TEST_SCHEMA}"."notifications"
+            WHERE "recipient_id" = $1 AND "deleted_at" IS NOT NULL
+            ORDER BY "created_at" DESC, "id" DESC LIMIT 10`,
+          ["user-0"],
+        ),
+      ).toContain("idx_notifications_trash");
+    });
   });
 });

@@ -18,5 +18,8 @@ describe("principalOf", () => {
     expect(() => principalOf({ method: "GET", headers: {} })).toThrow(
       UnauthorizedException,
     );
+    expect(() => principalOf({ method: "GET", headers: {} })).toThrow(
+      "A valid notification access token is required.",
+    );
   });
 });
