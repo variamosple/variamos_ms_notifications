@@ -1,7 +1,11 @@
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { HttpStatus } from "@nestjs/common";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { Test, TestingModule } from "@nestjs/testing";
-import { SignJWT } from "jose";
+import { CompactSign, SignJWT } from "jose";
 import { io, Socket } from "socket.io-client";
 import request from "supertest";
 import { DataSource } from "typeorm";
@@ -19,7 +23,10 @@ import { AppModule } from "./../src/app.module.js";
 import {
   ACCESS_TOKEN_AUDIENCE,
   ACCESS_TOKEN_ISSUER,
+  ACCESS_TOKEN_USE,
+  ACCESS_TOKEN_USE_HEADER,
   deriveAccessTokenKey,
+  PUBLIC_KEY_PATH_VARIABLE,
 } from "../src/Infrastructure/Auth/AccessTokenVerifier.js";
 import { configureApplication } from "../src/Infrastructure/Config/configureApplication.js";
 import { NotificationTemplateEntity } from "../src/Infrastructure/Persistence/TypeORM/Entities/NotificationTemplateEntity.js";
@@ -81,6 +88,28 @@ describe("AppModule (e2e)", () => {
     Authorization: `Bearer ${await userToken(userId)}`,
   });
 
+  // The session key of the admin; this service gets its public half only
+  const sessionKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const keyFolder = mkdtempSync(path.join(tmpdir(), "notifications-e2e-"));
+  // Signed form of the access token, as issued by variamos_ms_admin (ADR-0126)
+  const signedToken = (userId: string) =>
+    new SignJWT({})
+      .setProtectedHeader({
+        alg: "RS256",
+        typ: "JWT",
+        kid: "private-signing-key",
+        crit: [ACCESS_TOKEN_USE_HEADER],
+        [ACCESS_TOKEN_USE_HEADER]: ACCESS_TOKEN_USE,
+      })
+      .setSubject(userId)
+      .setIssuer(ACCESS_TOKEN_ISSUER)
+      .setAudience(ACCESS_TOKEN_AUDIENCE)
+      .setIssuedAt()
+      .setExpirationTime("15m")
+      .sign(sessionKeys.privateKey, {
+        crit: { [ACCESS_TOKEN_USE_HEADER]: true },
+      });
+
   beforeAll(async () => {
     dbHelper = new DbTestHelper();
     dataSource = await dbHelper.start();
@@ -96,6 +125,12 @@ describe("AppModule (e2e)", () => {
     // move the application to another schema than the helper's
     vi.stubEnv("DATABASE_SCHEMA", TEST_SCHEMA);
     vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", internalToken);
+    const publicKeyFile = path.join(keyFolder, "jwtRS256.key.pub");
+    writeFileSync(
+      publicKeyFile,
+      sessionKeys.publicKey.export({ type: "spki", format: "pem" }),
+    );
+    vi.stubEnv(PUBLIC_KEY_PATH_VARIABLE, publicKeyFile);
   }, 60000);
 
   beforeEach(async () => {
@@ -137,6 +172,7 @@ describe("AppModule (e2e)", () => {
   });
 
   afterAll(async () => {
+    rmSync(keyFolder, { recursive: true, force: true });
     vi.unstubAllEnvs();
     await dbHelper.stop();
   });
@@ -334,6 +370,70 @@ describe("AppModule (e2e)", () => {
       wsClient.connect();
 
       await expect(disconnected).resolves.toBe("io server disconnect");
+    });
+  });
+
+  // EV-152 lot 2: the signed form beside the HS256 one
+  describe("Signed access tokens (ADR-0126)", () => {
+    const send = (userId: string) =>
+      request(app.getHttpServer())
+        .post("/notifications")
+        .set("x-internal-token", internalToken)
+        .send({
+          recipients: { userIds: [userId] },
+          templateKey: "test_template",
+          variables: { name: "Signed" },
+        })
+        .expect(HttpStatus.CREATED);
+
+    it("reads the inbox of the user of a signed token", async () => {
+      await send("user-rs-1");
+
+      const response = await request(app.getHttpServer())
+        .get("/notifications")
+        .set("Authorization", `Bearer ${await signedToken("user-rs-1")}`)
+        .expect(HttpStatus.OK);
+
+      expect(response.body).toHaveLength(1);
+    });
+
+    it("refuses a session token signed with the same key", async () => {
+      await send("user-rs-1");
+      const session = await new CompactSign(
+        Buffer.from(
+          JSON.stringify({
+            sub: "user-rs-1",
+            roles: ["Administrator"],
+            iat: Math.floor(Date.now() / 1000),
+            exp: Math.floor(Date.now() / 1000) + 900,
+            iss: ACCESS_TOKEN_ISSUER,
+            aud: ACCESS_TOKEN_AUDIENCE,
+          }),
+        ),
+      )
+        .setProtectedHeader({ alg: "RS256", kid: "private-signing-key" })
+        .sign(sessionKeys.privateKey);
+
+      const response = await request(app.getHttpServer())
+        .get("/notifications")
+        .set("Authorization", `Bearer ${session}`);
+
+      expect(response.status).toBe(HttpStatus.UNAUTHORIZED);
+    });
+
+    it("pushes a notification to a socket opened with a signed token", async () => {
+      await app.listen(0);
+      const client = openSocket(await app.getUrl(), {
+        auth: { token: await signedToken("user-rs-2") },
+      });
+      const connected = nextEvent<void>(client, "connect");
+      client.connect();
+      await connected;
+      const received = nextEvent<SocketNotification>(client, "notification");
+
+      await send("user-rs-2");
+
+      expect((await received).variables).toEqual({ name: "Signed" });
     });
   });
 
