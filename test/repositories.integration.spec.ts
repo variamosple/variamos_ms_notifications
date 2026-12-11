@@ -18,7 +18,7 @@ import { UserPreferencesEntity } from "../src/Infrastructure/Persistence/TypeORM
 import { NotificationTemplateTypeORMRepository } from "../src/Infrastructure/Persistence/TypeORM/Repositories/NotificationTemplateTypeORMRepository.js";
 import { NotificationTypeORMRepository } from "../src/Infrastructure/Persistence/TypeORM/Repositories/NotificationTypeORMRepository.js";
 import { UserPreferencesTypeORMRepository } from "../src/Infrastructure/Persistence/TypeORM/Repositories/UserPreferencesTypeORMRepository.js";
-import { DbTestHelper } from "./db-test-helper.js";
+import { DbTestHelper, TEST_SCHEMA } from "./db-test-helper.js";
 
 describe("Repositories (Integration)", () => {
   let dbHelper: DbTestHelper;
@@ -556,7 +556,7 @@ describe("Repositories (Integration)", () => {
       for (let round = 0; round < 10; round += 1) {
         await notificationRepo.restore(ID, "user-1");
         await dataSource.query(
-          "UPDATE variamos.notifications SET is_read = false, read_at = NULL",
+          `UPDATE "${TEST_SCHEMA}".notifications SET is_read = false, read_at = NULL`,
         );
 
         await Promise.all([

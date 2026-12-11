@@ -56,9 +56,11 @@ const envSchema = z
     DATABASE_USERNAME: z.string().optional(),
     DATABASE_PASSWORD: z.string().optional(),
     DATABASE_NAME: z.string().optional(),
+    // The schema of this service alone (EV-142 P1, ADR-0090): created by
+    // the infrastructure, never by the service
     DATABASE_SCHEMA: z.preprocess(
       emptyAsAbsent,
-      z.string().default("variamos"),
+      z.string().default("variamos_notifications"),
     ),
     // The default comes before the transform: zod 4 returns a default as is,
     // without running the transforms that follow it.

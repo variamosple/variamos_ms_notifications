@@ -34,7 +34,7 @@ DATABASE_SSL=false
 NOTIFICATION_INTERNAL_TOKEN=your-shared-secret-token
 ```
 
-The service reads its database connection from these variables only: it has no built-in host or credentials. With `NODE_ENV=production` it refuses to start without the internal token and the database host, user, password and name, and on a port that is not a whole number from 1 to 65535. An empty port or schema takes its default (3000, 5432, `variamos`). The internal token is used as it is written. An internal token shorter than 32 characters (in production) or with spaces around it (anywhere: an HTTP header loses them, and every call of the admin would answer `401`) is only a warning for now: once the token is renewed in both services, `REFUSE_WEAK_INTERNAL_TOKEN` in `src/Infrastructure/Config/env.config.ts` turns to `true` and the service refuses to start on it in production. With `DATABASE_SSL=true`, the database certificate must be one Node trusts.
+The service reads its database connection from these variables only: it has no built-in host or credentials. With `NODE_ENV=production` it refuses to start without the internal token and the database host, user, password and name, and on a port that is not a whole number from 1 to 65535. An empty port or schema takes its default (3000, 5432, `variamos_notifications`). The internal token is used as it is written. An internal token shorter than 32 characters (in production) or with spaces around it (anywhere: an HTTP header loses them, and every call of the admin would answer `401`) is only a warning for now: once the token is renewed in both services, `REFUSE_WEAK_INTERNAL_TOKEN` in `src/Infrastructure/Config/env.config.ts` turns to `true` and the service refuses to start on it in production. With `DATABASE_SSL=true`, the database certificate must be one Node trusts.
 
 Outside production, the service does not migrate a remote database, nor the production database reached through a tunnel: the production database carries the setting `variamos.environment = 'production'`. `ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE=true` allows the migrations anyway.
 
@@ -176,8 +176,10 @@ Configure your database credentials in `.env`.
 
 ```bash
 docker run --name variamos-postgres -e POSTGRES_USER=variamos_user -e POSTGRES_PASSWORD=variamos_password -e POSTGRES_DB=variamos_notifications -p 5432:5432 -d postgres
-docker exec variamos-postgres psql -U variamos_user -d variamos_notifications -c "CREATE SCHEMA IF NOT EXISTS variamos"
+docker exec variamos-postgres psql -U variamos_user -d variamos_notifications -c "CREATE SCHEMA IF NOT EXISTS variamos_notifications"
 ```
+
+The service keeps its tables in a schema of its own, `variamos_notifications` by default (`DATABASE_SCHEMA`), and never creates that schema: the infrastructure does (the server, the development kit, the end-to-end tests of the administration). In production its tables lived in the shared schema `variamos` until phase 1 of the move to one schema per service (EV-142), which moves them with `ALTER TABLE ... SET SCHEMA`: the migrations table moves with them, so the service finds its history in the new schema and replays nothing (`test/migrations.integration.spec.ts`).
 
 The tables are created by versioned migrations (`src/Infrastructure/Persistence/TypeORM/Migrations/`), applied at start-up and recorded in `notifications_migrations`. If a migration fails, the service does not start. TypeORM `synchronize` is never used: to change the schema, add a migration and list it in `Migrations/index.ts`; `test/migrations.integration.spec.ts` fails if the migrations and the entities disagree.
 

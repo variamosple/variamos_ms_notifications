@@ -14,7 +14,7 @@ describe("databaseOptions", () => {
           DATABASE_USERNAME: "notifications",
           DATABASE_PASSWORD: "test-password",
           DATABASE_NAME: "notifications",
-          DATABASE_SCHEMA: "variamos",
+          DATABASE_SCHEMA: "variamos_notifications",
         }),
       ),
     ).toMatchObject({
@@ -24,7 +24,7 @@ describe("databaseOptions", () => {
       username: "notifications",
       password: "test-password",
       database: "notifications",
-      schema: "variamos",
+      schema: "variamos_notifications",
       synchronize: false,
       migrationsRun: false,
       ssl: false,
@@ -35,7 +35,10 @@ describe("databaseOptions", () => {
   it("adds no value of its own outside the defaults of the configuration", () => {
     const options = databaseOptions(config({}));
 
-    expect(options).toMatchObject({ port: 5432, schema: "variamos" });
+    expect(options).toMatchObject({
+      port: 5432,
+      schema: "variamos_notifications",
+    });
     for (const key of ["host", "username", "password", "database"] as const) {
       expect(options[key]).toBeUndefined();
     }

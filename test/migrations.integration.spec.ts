@@ -3,7 +3,12 @@ import {
   PostgreSqlContainer,
   StartedPostgreSqlContainer,
 } from "@testcontainers/postgresql";
-import { DataSource, DataSourceOptions } from "typeorm";
+import {
+  DataSource,
+  DataSourceOptions,
+  MigrationInterface,
+  QueryRunner,
+} from "typeorm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NotificationEntity } from "../src/Infrastructure/Persistence/TypeORM/Entities/NotificationEntity.js";
 import { NotificationTemplateEntity } from "../src/Infrastructure/Persistence/TypeORM/Entities/NotificationTemplateEntity.js";
@@ -15,6 +20,7 @@ import {
   NOTIFICATIONS_MIGRATIONS,
   NOTIFICATIONS_MIGRATIONS_TABLE,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
+import { qualifiedName } from "../src/Infrastructure/Persistence/TypeORM/Migrations/qualifiedName.js";
 
 const ENTITIES = [
   NotificationEntity,
@@ -277,5 +283,115 @@ describe("Schema migrations (Integration)", () => {
       "The baseline migration cannot be reverted.",
     );
     expect(await tablesOf(dataSource, "fresh")).toContain("notifications");
+  });
+
+  // EV-142 P1: the tables leave the shared schema by ALTER TABLE ... SET
+  // SCHEMA, the migrations table with them. The service, started on the new
+  // schema, must find its history there and replay nothing; the way back
+  // must do the same.
+  describe("tables moved to the schema of the service (EV-142 P1)", () => {
+    const TABLES = [
+      "notification_templates",
+      "notifications",
+      "notifications_migrations",
+      "user_preferences",
+    ];
+    // A migration written after the move, which follows DATABASE_SCHEMA
+    class LaterMigration1799999999999 implements MigrationInterface {
+      async up(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(
+          `CREATE TABLE ${qualifiedName(queryRunner, "later_table")} (id int)`,
+        );
+      }
+      async down(queryRunner: QueryRunner): Promise<void> {
+        await queryRunner.query(
+          `DROP TABLE ${qualifiedName(queryRunner, "later_table")}`,
+        );
+      }
+    }
+    const moveTables = async (from: string, to: string) => {
+      const admin = await connect("public", { migrations: [] });
+      await admin.query(`CREATE SCHEMA IF NOT EXISTS "${to}"`);
+      for (const table of TABLES) {
+        await admin.query(
+          `ALTER TABLE "${from}"."${table}" SET SCHEMA "${to}"`,
+        );
+      }
+      await admin.destroy();
+    };
+    const rowsOf = (dataSource: DataSource, schema: string) =>
+      Promise.all([
+        dataSource.query(
+          `SELECT "recipient_id" FROM "${schema}"."notifications"`,
+        ),
+        dataSource.query(
+          `SELECT "user_id" FROM "${schema}"."user_preferences"`,
+        ),
+        dataSource.query(
+          `SELECT count(*)::int AS n FROM "${schema}"."${NOTIFICATIONS_MIGRATIONS_TABLE}"`,
+        ),
+      ]);
+
+    it("finds its history in the new schema and replays nothing", async () => {
+      const shared = await connect("moved_from");
+      await shared.query('CREATE SCHEMA "moved_from"');
+      expect(await shared.runMigrations()).toHaveLength(
+        NOTIFICATIONS_MIGRATIONS.length,
+      );
+      await shared.query(
+        `INSERT INTO "moved_from"."notifications" ("id", "recipient_id", "template_key")
+         VALUES ('5b7f0c3a-1d2e-4f60-8a9b-0c1d2e3f4a5b', 'user-1', 'admin_alert')`,
+      );
+      await shared.query(
+        `INSERT INTO "moved_from"."user_preferences" ("user_id") VALUES ('user-1')`,
+      );
+      const before = await rowsOf(shared, "moved_from");
+      const structureBefore = await structureOf(shared, "moved_from");
+      await shared.destroy();
+
+      await moveTables("moved_from", "moved_to");
+
+      const own = await connect("moved_to");
+      expect(await own.runMigrations()).toEqual([]);
+      expect(await rowsOf(own, "moved_to")).toEqual(before);
+      expect(await structureOf(own, "moved_to")).toEqual(structureBefore);
+      expect(await pendingSchemaChanges(own)).toEqual([]);
+      expect(await tablesOf(own, "moved_from")).toEqual([]);
+      // The sequence of the migrations table followed its column
+      expect(
+        await own.query("SELECT pg_get_serial_sequence($1, 'id') AS seq", [
+          `"moved_to"."${NOTIFICATIONS_MIGRATIONS_TABLE}"`,
+        ]),
+      ).toEqual([{ seq: `moved_to.${NOTIFICATIONS_MIGRATIONS_TABLE}_id_seq` }]);
+      await own.destroy();
+
+      // A later migration lands in the new schema, and is recorded there
+      const later = await connect("moved_to", {
+        migrations: [...NOTIFICATIONS_MIGRATIONS, LaterMigration1799999999999],
+      });
+      expect((await later.runMigrations()).map((m) => m.name)).toEqual([
+        "LaterMigration1799999999999",
+      ]);
+      expect(await tablesOf(later, "moved_to")).toContain("later_table");
+      expect(await tablesOf(later, "moved_from")).toEqual([]);
+      await later.undoLastMigration();
+      await later.destroy();
+    });
+
+    it("finds it again after the way back, still replaying nothing", async () => {
+      await moveTables("moved_to", "moved_from");
+
+      const back = await connect("moved_from");
+      expect(await back.runMigrations()).toEqual([]);
+      expect(await tablesOf(back, "moved_from")).toEqual(TABLES);
+      expect(await tablesOf(back, "moved_to")).toEqual([]);
+      const [notifications, preferences, migrations] = await rowsOf(
+        back,
+        "moved_from",
+      );
+      expect(notifications).toEqual([{ recipient_id: "user-1" }]);
+      expect(preferences).toEqual([{ user_id: "user-1" }]);
+      expect(migrations).toEqual([{ n: NOTIFICATIONS_MIGRATIONS.length }]);
+    });
   });
 });
