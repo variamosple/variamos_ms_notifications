@@ -10,6 +10,7 @@ import {
   NOTIFICATIONS_MIGRATIONS,
   NOTIFICATIONS_MIGRATIONS_TABLE,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
+import { POSTGRES_IMAGE } from "./postgres-image.js";
 
 // The schema of the service (EV-142 P1): the default of DATABASE_SCHEMA, so
 // that the application started by the e2e tests finds the same tables
@@ -20,8 +21,8 @@ export class DbTestHelper {
   private dataSource!: DataSource;
 
   public async start(): Promise<DataSource> {
-    // Start a lightweight official Postgres container (v16-alpine)
-    this.container = await new PostgreSqlContainer("postgres:16-alpine")
+    // The PostgreSQL of production (NOT-19)
+    this.container = await new PostgreSqlContainer(POSTGRES_IMAGE)
       .withDatabase("variamos_notifications_test")
       .withUsername("test_user")
       .withPassword("test_password")

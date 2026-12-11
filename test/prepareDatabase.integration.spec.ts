@@ -12,6 +12,7 @@ import {
   prepareDatabase,
   readDatabaseEnvironment,
 } from "../src/Infrastructure/Persistence/TypeORM/prepareDatabase.js";
+import { POSTGRES_IMAGE } from "./postgres-image.js";
 
 // ADM-N32: the production database says what it is, to every connection,
 // and a workstation does not migrate it
@@ -50,8 +51,8 @@ describe("prepareDatabase on PostgreSQL", () => {
   const workstation = { NODE_ENV: "development", DATABASE_HOST: "localhost" };
 
   beforeAll(async () => {
-    // Production runs PostgreSQL 14
-    container = await new PostgreSqlContainer("postgres:14-alpine").start();
+    // The PostgreSQL of production (NOT-19)
+    container = await new PostgreSqlContainer(POSTGRES_IMAGE).start();
     const dataSource = await connect();
     await dataSource.query(
       `ALTER DATABASE "${container.getDatabase()}" SET variamos.environment = 'production'`,

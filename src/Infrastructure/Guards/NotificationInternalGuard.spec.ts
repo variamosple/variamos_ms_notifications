@@ -34,6 +34,9 @@ describe("NotificationInternalGuard", () => {
   it("should throw UnauthorizedException if token is missing", () => {
     const context = createMockContext(undefined);
     expect(() => guard.canActivate(context)).toThrow(UnauthorizedException);
+    expect(() => guard.canActivate(context)).toThrow(
+      "Invalid or missing internal token",
+    );
   });
 
   it.each([

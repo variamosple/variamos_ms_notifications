@@ -119,7 +119,9 @@ export class NotificationTypeORMRepository implements INotificationRepository {
         recipientId,
         deletedAt: folder === "inbox" ? IsNull() : Not(IsNull()),
       },
-      order: { createdAt: "DESC" },
+      // The id breaks ties between rows of the same instant: without it,
+      // their order could change from one page to the next (NOT-14)
+      order: { createdAt: "DESC", id: "DESC" },
       skip: (page - 1) * limit,
       take: limit,
     });

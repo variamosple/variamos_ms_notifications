@@ -3,6 +3,12 @@
   "mutate": [
     "src/Domain/**/*.ts",
     "src/UseCases/**/*.ts",
+    "src/Infrastructure/Auth/**/*.ts",
+    "src/Infrastructure/Guards/**/*.ts",
+    "src/Infrastructure/Config/automaticWrites.ts",
+    "src/Infrastructure/Config/env.config.ts",
+    "src/Infrastructure/Persistence/TypeORM/prepareDatabase.ts",
+    "!src/**/*.spec.ts",
     "!src/Domain/**/*.spec.ts",
     "!src/UseCases/**/*.spec.ts",
     "!src/**/*.d.ts"

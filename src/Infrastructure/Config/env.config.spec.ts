@@ -221,6 +221,30 @@ describe("validateEnv", () => {
       },
     );
 
+    it("gives each problem as an error, with no warning, once on", () => {
+      const shortToken = "a".repeat(INTERNAL_TOKEN_MIN_LENGTH - 1);
+      expect(
+        checkInternalToken(
+          {
+            NODE_ENV: "production",
+            NOTIFICATION_INTERNAL_TOKEN: ` ${shortToken} `,
+          },
+          true,
+        ),
+      ).toEqual({
+        errors: [
+          "NOTIFICATION_INTERNAL_TOKEN starts or ends with a space, which an HTTP header loses",
+          `NOTIFICATION_INTERNAL_TOKEN is shorter than ${INTERNAL_TOKEN_MIN_LENGTH.toString()} characters`,
+        ],
+        warnings: [],
+      });
+      stubEnv({
+        ...SERVER_ENV,
+        NOTIFICATION_INTERNAL_TOKEN: ` ${shortToken} `,
+      });
+      expect(stopMessage(true)).toContain("loses; NOTIFICATION_INTERNAL_TOKEN");
+    });
+
     it("starts in production on a good token, once on", () => {
       stubEnv(SERVER_ENV);
 
@@ -257,6 +281,8 @@ describe("validateEnv", () => {
       stubEnv({ ...SERVER_ENV, [name]: " " });
 
       expect(stopMessage()).toContain(`${name} is required in production`);
+      // The message names the variable where it lies, never its value
+      expect(stopMessage()).toContain(`→ at ${name}`);
     },
   );
 

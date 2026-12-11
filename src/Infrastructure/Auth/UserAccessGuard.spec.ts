@@ -77,6 +77,9 @@ describe("UserAccessGuard", () => {
       .get("/notifications")
       .set("Authorization", "Bearer forged-token");
     expect(response.status).toBe(HttpStatus.UNAUTHORIZED);
+    expect(response.body).toMatchObject({
+      message: "A valid notification access token is required.",
+    });
   });
 
   it("accepts a valid token, and reads the inbox of its user only", async () => {

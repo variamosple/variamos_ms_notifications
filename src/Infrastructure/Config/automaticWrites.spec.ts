@@ -22,6 +22,7 @@ describe("isLocalDatabaseHost", () => {
     "HOST.DOCKER.INTERNAL",
     "host.containers.internal",
     "",
+    " 127.0.0.1 ",
   ])(
     "takes %s for a database of this machine or of the Compose project",
     (host) => {
@@ -38,6 +39,7 @@ describe("isLocalDatabaseHost", () => {
     "my-db.rds.amazonaws.com",
     "ip-10-0-0-5.ec2.internal",
     "db.docker.internal.example.org",
+    "[2001:db8::1]",
   ])("takes %s for a remote database", (host) => {
     expect(isLocalDatabaseHost(host)).toBe(false);
   });

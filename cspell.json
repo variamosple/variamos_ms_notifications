@@ -10,6 +10,7 @@
     "Metadatas",
     "conname",
     "connamespace",
+    "seqscan",
     "conrelid",
     "constraintdef",
     "indexdef",
