@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, hkdfSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,7 +25,6 @@ import {
   ACCESS_TOKEN_ISSUER,
   ACCESS_TOKEN_USE,
   ACCESS_TOKEN_USE_HEADER,
-  deriveAccessTokenKey,
   PUBLIC_KEY_PATH_VARIABLE,
 } from "../src/Infrastructure/Auth/AccessTokenVerifier.js";
 import { configureApplication } from "../src/Infrastructure/Config/configureApplication.js";
@@ -74,25 +73,11 @@ describe("AppModule (e2e)", () => {
   let dataSource: DataSource;
   const internalToken = "super-secret-internal-token";
 
-  // Access token as issued by variamos_ms_admin (ADR-0001)
-  const userToken = (userId: string, expiresIn = "15m") =>
-    new SignJWT({})
-      .setProtectedHeader({ alg: "HS256" })
-      .setSubject(userId)
-      .setIssuer(ACCESS_TOKEN_ISSUER)
-      .setAudience(ACCESS_TOKEN_AUDIENCE)
-      .setIssuedAt()
-      .setExpirationTime(expiresIn)
-      .sign(deriveAccessTokenKey(internalToken));
-  const asUser = async (userId: string) => ({
-    Authorization: `Bearer ${await userToken(userId)}`,
-  });
-
   // The session key of the admin; this service gets its public half only
   const sessionKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const keyFolder = mkdtempSync(path.join(tmpdir(), "notifications-e2e-"));
-  // Signed form of the access token, as issued by variamos_ms_admin (ADR-0126)
-  const signedToken = (userId: string) =>
+  // Access token as issued by variamos_ms_admin (ADR-0126)
+  const userToken = (userId: string, expiresIn: string | number = "15m") =>
     new SignJWT({})
       .setProtectedHeader({
         alg: "RS256",
@@ -105,10 +90,13 @@ describe("AppModule (e2e)", () => {
       .setIssuer(ACCESS_TOKEN_ISSUER)
       .setAudience(ACCESS_TOKEN_AUDIENCE)
       .setIssuedAt()
-      .setExpirationTime("15m")
+      .setExpirationTime(expiresIn)
       .sign(sessionKeys.privateKey, {
         crit: { [ACCESS_TOKEN_USE_HEADER]: true },
       });
+  const asUser = async (userId: string) => ({
+    Authorization: `Bearer ${await userToken(userId)}`,
+  });
 
   beforeAll(async () => {
     dbHelper = new DbTestHelper();
@@ -298,14 +286,26 @@ describe("AppModule (e2e)", () => {
       expect(response.status).toBe(HttpStatus.UNAUTHORIZED);
     });
 
-    it("refuses a forged access token", async () => {
+    // NOT-01 (ADR-0126, step 4): the former HS256 form, with its key
+    // derived from the internal token this service holds, opens nothing
+    it("refuses the former HS256 access token, derived from the internal token", async () => {
+      const derivedKey = new Uint8Array(
+        hkdfSync(
+          "sha256",
+          internalToken,
+          "variamos-notifications",
+          "user-access-token:v1",
+          32,
+        ),
+      );
       const forged = await new SignJWT({})
-        .setProtectedHeader({ alg: "HS256" })
+        .setProtectedHeader({ alg: "HS256", typ: "JWT" })
         .setSubject("user-1")
         .setIssuer(ACCESS_TOKEN_ISSUER)
         .setAudience(ACCESS_TOKEN_AUDIENCE)
+        .setIssuedAt()
         .setExpirationTime("15m")
-        .sign(deriveAccessTokenKey("another-secret"));
+        .sign(derivedKey);
 
       const response = await request(app.getHttpServer())
         .get("/notifications")
@@ -373,7 +373,7 @@ describe("AppModule (e2e)", () => {
     });
   });
 
-  // EV-152 lot 2: the signed form beside the HS256 one
+  // EV-152 (ADR-0126): the only form of the access token
   describe("Signed access tokens (ADR-0126)", () => {
     const send = (userId: string) =>
       request(app.getHttpServer())
@@ -391,7 +391,7 @@ describe("AppModule (e2e)", () => {
 
       const response = await request(app.getHttpServer())
         .get("/notifications")
-        .set("Authorization", `Bearer ${await signedToken("user-rs-1")}`)
+        .set("Authorization", `Bearer ${await userToken("user-rs-1")}`)
         .expect(HttpStatus.OK);
 
       expect(response.body).toHaveLength(1);
@@ -424,7 +424,7 @@ describe("AppModule (e2e)", () => {
     it("pushes a notification to a socket opened with a signed token", async () => {
       await app.listen(0);
       const client = openSocket(await app.getUrl(), {
-        auth: { token: await signedToken("user-rs-2") },
+        auth: { token: await userToken("user-rs-2") },
       });
       const connected = nextEvent<void>(client, "connect");
       client.connect();

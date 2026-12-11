@@ -1,4 +1,4 @@
-import { generateKeyPairSync, type KeyObject } from "node:crypto";
+import { generateKeyPairSync, hkdfSync, type KeyObject } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -12,36 +12,23 @@ import {
   ACCESS_TOKEN_USE_HEADER,
   AccessTokenVerifier,
   bearerToken,
-  deriveAccessTokenKey,
   PUBLIC_KEY_PATH_VARIABLE,
 } from "./AccessTokenVerifier.js";
 
 const INTERNAL_TOKEN = "shared-internal-token";
 
-// Same signing as variamos_ms_admin (NotificationAccessTokenIssuer)
-const sign = (
-  claims: { sub?: string; iss?: string; aud?: string; expiresIn?: string },
-  key = deriveAccessTokenKey(INTERNAL_TOKEN),
-  alg = "HS256",
-) => {
-  let jwt = new SignJWT({})
-    .setProtectedHeader({ alg })
-    .setIssuer(claims.iss ?? ACCESS_TOKEN_ISSUER)
-    .setAudience(claims.aud ?? ACCESS_TOKEN_AUDIENCE)
-    .setIssuedAt()
-    .setExpirationTime(claims.expiresIn ?? "15m");
-  if (claims.sub !== undefined) jwt = jwt.setSubject(claims.sub);
-  return jwt.sign(key);
-};
-
-describe("deriveAccessTokenKey", () => {
-  // Same vector in variamos_ms_admin: both services must derive the same key
-  it("matches the key derivation shared with the admin service", () => {
-    expect(
-      Buffer.from(deriveAccessTokenKey(INTERNAL_TOKEN)).toString("hex"),
-    ).toBe("a141d7e250e89f6f00473e7948c2b8eb3780a0820e9f32c9513b70ca8e2d5058");
-  });
-});
+// The key of the former HS256 form, derived from the internal token
+// (ADR-0001, removed by ADR-0126): this service no longer knows it
+const derivedKey = (internalToken: string) =>
+  new Uint8Array(
+    hkdfSync(
+      "sha256",
+      internalToken,
+      "variamos-notifications",
+      "user-access-token:v1",
+      32,
+    ),
+  );
 
 describe("bearerToken", () => {
   it.each([
@@ -59,91 +46,9 @@ describe("bearerToken", () => {
   });
 });
 
+// RS256 with the session key of the admin, verified here with its public
+// key alone (ADR-0126)
 describe("AccessTokenVerifier", () => {
-  const verifier = new AccessTokenVerifier();
-
-  beforeEach(() => {
-    vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", INTERNAL_TOKEN);
-  });
-
-  it("returns the user of a valid token", async () => {
-    await expect(
-      verifier.verify(await sign({ sub: "user-42" })),
-    ).resolves.toEqual({ userId: "user-42" });
-  });
-
-  it.each([
-    ["no token", async () => null],
-    ["an expired token", () => sign({ sub: "u", expiresIn: "-1s" })],
-    ["another issuer", () => sign({ sub: "u", iss: "someone-else" })],
-    ["another audience", () => sign({ sub: "u", aud: "variamos_ms_admin" })],
-    ["no subject", () => sign({})],
-    [
-      "a key derived from another secret",
-      () => sign({ sub: "u" }, deriveAccessTokenKey("other-secret")),
-    ],
-    [
-      "the internal token used as the key",
-      () => sign({ sub: "u" }, new TextEncoder().encode(INTERNAL_TOKEN)),
-    ],
-    ["garbage", async () => "not-a-jwt"],
-  ])("returns null for %s", async (_label, makeToken) => {
-    await expect(verifier.verify(await makeToken())).resolves.toBeNull();
-  });
-
-  it("returns null when the internal token is not configured", async () => {
-    const token = await sign({ sub: "user-42" });
-    vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", "");
-    const error = vi
-      .spyOn(Logger.prototype, "error")
-      .mockImplementation(() => {});
-
-    await expect(verifier.verify(token)).resolves.toBeNull();
-    expect(error).toHaveBeenCalledExactlyOnceWith(
-      "NOTIFICATION_INTERNAL_TOKEN is not set: access tokens cannot be verified",
-    );
-    error.mockRestore();
-  });
-});
-
-describe("AccessTokenVerifier.verifyAccess (ADM-N19)", () => {
-  const verifier = new AccessTokenVerifier();
-
-  beforeEach(() => {
-    vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", INTERNAL_TOKEN);
-  });
-
-  it("gives the moment the token expires", async () => {
-    const token = await new SignJWT({})
-      .setProtectedHeader({ alg: "HS256" })
-      .setSubject("user-42")
-      .setIssuer(ACCESS_TOKEN_ISSUER)
-      .setAudience(ACCESS_TOKEN_AUDIENCE)
-      .setExpirationTime(2_000_000_000)
-      .sign(deriveAccessTokenKey(INTERNAL_TOKEN));
-
-    await expect(verifier.verifyAccess(token)).resolves.toEqual({
-      userId: "user-42",
-      expiresAt: new Date(2_000_000_000 * 1000),
-    });
-  });
-
-  it("refuses a token that never expires", async () => {
-    const token = await new SignJWT({})
-      .setProtectedHeader({ alg: "HS256" })
-      .setSubject("user-42")
-      .setIssuer(ACCESS_TOKEN_ISSUER)
-      .setAudience(ACCESS_TOKEN_AUDIENCE)
-      .sign(deriveAccessTokenKey(INTERNAL_TOKEN));
-
-    await expect(verifier.verifyAccess(token)).resolves.toBeNull();
-    await expect(verifier.verify(token)).resolves.toBeNull();
-  });
-});
-
-// The signed form (EV-152 lot 2, ADR-0126): RS256 with the session key of
-// the admin, verified here with its public key alone
-describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
   const sessionKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const otherKeys = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const pem = (key: KeyObject, type: "spki" | "pkcs8") =>
@@ -198,6 +103,17 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
       .sign(key, { crit });
   };
 
+  // The former HS256 form of variamos_ms_admin (ADR-0001), valid otherwise
+  const formerForm = (key: Uint8Array) =>
+    new SignJWT({})
+      .setProtectedHeader({ alg: "HS256", typ: "JWT" })
+      .setSubject("user-42")
+      .setIssuer(ACCESS_TOKEN_ISSUER)
+      .setAudience(ACCESS_TOKEN_AUDIENCE)
+      .setIssuedAt()
+      .setExpirationTime("15m")
+      .sign(key);
+
   // A session token of variamos-security (CreateJWT): the same key, a
   // header of alg and kid only, the claims of a session
   const sessionToken = (audience: string) =>
@@ -234,7 +150,13 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
     rmSync(folder, { recursive: true, force: true });
   });
 
-  it("returns the user of a token signed by the admin, and when it expires", async () => {
+  it("returns the user of a token signed by the admin", async () => {
+    await expect(
+      new AccessTokenVerifier().verify(await signSigned()),
+    ).resolves.toEqual({ userId: "user-42" });
+  });
+
+  it("gives the moment the token expires (ADM-N19)", async () => {
     await expect(
       new AccessTokenVerifier().verifyAccess(await signSigned()),
     ).resolves.toEqual({
@@ -243,15 +165,25 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
     });
   });
 
-  it("still accepts the HS256 form beside it", async () => {
+  // NOT-01: the former form let anyone with a token test values of the
+  // internal token offline; with the step 4 of ADR-0126, it opens nothing
+  it("refuses the former HS256 form, even signed with the key derived from the configured internal token", async () => {
     const verifier = new AccessTokenVerifier();
 
     await expect(
-      verifier.verify(await sign({ sub: "user-1" })),
-    ).resolves.toEqual({ userId: "user-1" });
-    await expect(verifier.verify(await signSigned())).resolves.toEqual({
-      userId: "user-42",
-    });
+      verifier.verifyAccess(await formerForm(derivedKey(INTERNAL_TOKEN))),
+    ).resolves.toBeNull();
+    await expect(
+      verifier.verify(await formerForm(derivedKey(INTERNAL_TOKEN))),
+    ).resolves.toBeNull();
+  });
+
+  it("verifies without the internal token: it is not a key of the access tokens", async () => {
+    vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", "");
+
+    await expect(
+      new AccessTokenVerifier().verify(await signSigned()),
+    ).resolves.toEqual({ userId: "user-42" });
   });
 
   it.each([
@@ -297,6 +229,14 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
     ["no time of issue", () => signSigned({ claims: { iat: undefined } })],
     ["no expiry", () => signSigned({ claims: { exp: undefined } })],
     ["an expired token", () => signSigned({ claims: { exp: now() - 60 } })],
+    [
+      "the former HS256 form, signed with the key derived from the internal token",
+      () => formerForm(derivedKey(INTERNAL_TOKEN)),
+    ],
+    [
+      "an HS256 token signed with the internal token itself",
+      () => formerForm(new TextEncoder().encode(INTERNAL_TOKEN)),
+    ],
     ["another private key", () => signSigned({ key: otherKeys.privateKey })],
     [
       "an HMAC made with the public key",
@@ -323,6 +263,14 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
     await expect(
       new AccessTokenVerifier().verify(await makeToken()),
     ).resolves.toBeNull();
+  });
+
+  it.each([
+    ["no token", null],
+    ["an empty token", ""],
+    ["garbage", "not-a-jwt"],
+  ])("returns null for %s", async (_label, token) => {
+    await expect(new AccessTokenVerifier().verify(token)).resolves.toBeNull();
   });
 
   it("says at start-up that it verifies signed tokens, without the path", () => {
@@ -371,11 +319,11 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
         "not an RSA key",
       ],
     ])(
-      "refuses the signed form when %s, keeps the HS256 form, and says it once",
+      "refuses every token when %s, the former form too, and says it once",
       async (_label, breakKey, reason) => {
         breakKey();
-        const warn = vi
-          .spyOn(Logger.prototype, "warn")
+        const error = vi
+          .spyOn(Logger.prototype, "error")
           .mockImplementation(() => {});
         const verifier = new AccessTokenVerifier();
 
@@ -383,11 +331,11 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
         await expect(verifier.verify(await signSigned())).resolves.toBeNull();
         await expect(verifier.verify(await signSigned())).resolves.toBeNull();
         await expect(
-          verifier.verify(await sign({ sub: "user-1" })),
-        ).resolves.toEqual({ userId: "user-1" });
+          verifier.verify(await formerForm(derivedKey(INTERNAL_TOKEN))),
+        ).resolves.toBeNull();
 
-        expect(warn).toHaveBeenCalledExactlyOnceWith(
-          `Signed access tokens are refused: the admin public key cannot be used (${reason}); the HS256 form is still accepted`,
+        expect(error).toHaveBeenCalledExactlyOnceWith(
+          `Access tokens are refused: the admin public key cannot be used (${reason})`,
         );
       },
     );
