@@ -94,8 +94,15 @@ describe("AccessTokenVerifier", () => {
   it("returns null when the internal token is not configured", async () => {
     const token = await sign({ sub: "user-42" });
     vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", "");
+    const error = vi
+      .spyOn(Logger.prototype, "error")
+      .mockImplementation(() => {});
 
     await expect(verifier.verify(token)).resolves.toBeNull();
+    expect(error).toHaveBeenCalledExactlyOnceWith(
+      "NOTIFICATION_INTERNAL_TOKEN is not set: access tokens cannot be verified",
+    );
+    error.mockRestore();
   });
 });
 
@@ -215,6 +222,8 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
       .sign(sessionKeys.privateKey);
 
   beforeEach(() => {
+    // Each new verifier says how it reads the key: silent here, checked below
+    vi.spyOn(Logger.prototype, "log").mockImplementation(() => {});
     folder = mkdtempSync(path.join(tmpdir(), "access-token-"));
     vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", INTERNAL_TOKEN);
     useKeyFile(pem(sessionKeys.publicKey, "spki"));
@@ -317,7 +326,7 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
   });
 
   it("says at start-up that it verifies signed tokens, without the path", () => {
-    const log = vi.spyOn(Logger.prototype, "log").mockImplementation(() => {});
+    const log = vi.mocked(Logger.prototype.log);
 
     new AccessTokenVerifier().onModuleInit();
 
@@ -332,6 +341,11 @@ describe("AccessTokenVerifier, signed form (ADR-0126)", () => {
     it.each([
       [
         "the variable is not set",
+        () => vi.stubEnv(PUBLIC_KEY_PATH_VARIABLE, undefined),
+        "VARIAMOS_PUBLIC_KEY_PATH is not set",
+      ],
+      [
+        "the variable is blank",
         () => vi.stubEnv(PUBLIC_KEY_PATH_VARIABLE, " "),
         "VARIAMOS_PUBLIC_KEY_PATH is not set",
       ],
