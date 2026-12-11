@@ -82,6 +82,25 @@ export function decideAutomaticWrites(target: DatabaseTarget): AutomaticWrites {
   return { allowed: false, reason: remote };
 }
 
+/**
+ * Why the service must not start at all, or null (NOT-16): outside
+ * production, on the database that says it is the production one. A
+ * container whose environment file lost NODE_ENV would otherwise serve
+ * requests on a schema it did not migrate. The variable that lets a
+ * workstation write to a remote database lets it start there too.
+ * Narrower than decideAutomaticWrites: a remote database without the
+ * setting still starts, without automatic writes.
+ */
+export function refuseStart(target: DatabaseTarget): string | null {
+  if (target.nodeEnv === PRODUCTION || target.allowRemote === "true") {
+    return null;
+  }
+  if (target.databaseEnvironment !== PRODUCTION) {
+    return null;
+  }
+  return `the database says it is the production database, and NODE_ENV is ${JSON.stringify(target.nodeEnv)}, not "${PRODUCTION}"`;
+}
+
 function describeRemoteDatabase(target: DatabaseTarget): string | null {
   if (target.databaseEnvironment === PRODUCTION) {
     return "the database says it is the production database";
