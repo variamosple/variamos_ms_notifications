@@ -39,7 +39,8 @@
     "vitest",
     "aquasec",
     "pipefail",
-    "mktemp"
+    "mktemp",
+    "trixie"
   ],
   "ignorePaths": [
     "node_modules/**",

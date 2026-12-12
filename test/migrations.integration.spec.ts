@@ -48,6 +48,13 @@ const productionSchemaAfterP1 = (schema: string) =>
     "utf8",
   ).replaceAll("variamos_notifications.", `"${schema}".`);
 
+// Production today: after TrashIndexes, on PostgreSQL 18.7 (ADR-0049)
+const productionSchemaToday = (schema: string) =>
+  readFileSync(
+    new URL("./fixtures/production-schema-2026-12-13.sql", import.meta.url),
+    "utf8",
+  ).replaceAll("variamos_notifications.", `"${schema}".`);
+
 describe("Schema migrations (Integration)", () => {
   let container: StartedPostgreSqlContainer;
   const open: DataSource[] = [];
@@ -123,7 +130,7 @@ describe("Schema migrations (Integration)", () => {
     container = await new PostgreSqlContainer(POSTGRES_IMAGE).start();
     const admin = await connect("public");
     await admin.query(
-      'CREATE SCHEMA "fresh"; CREATE SCHEMA "legacy"; CREATE SCHEMA "rerun"; CREATE SCHEMA "today"',
+      'CREATE SCHEMA "fresh"; CREATE SCHEMA "legacy"; CREATE SCHEMA "rerun"; CREATE SCHEMA "p1"; CREATE SCHEMA "today"',
     );
   }, 60000);
 
@@ -253,17 +260,17 @@ describe("Schema migrations (Integration)", () => {
     );
   });
 
-  it("on the schema of production today, applies only the later migrations", async () => {
-    const before = await connect("today", { migrations: [] });
-    await before.query(productionSchemaAfterP1("today"));
+  it("on the schema of production after P1, applies only the later migrations", async () => {
+    const before = await connect("p1", { migrations: [] });
+    await before.query(productionSchemaAfterP1("p1"));
     await before.destroy();
 
-    const dataSource = await connect("today");
+    const dataSource = await connect("p1");
     expect((await dataSource.runMigrations()).map((m) => m.name)).toEqual([
       "TrashIndexes1796947200000",
     ]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
-    expect(await structureOf(dataSource, "today")).toEqual(
+    expect(await structureOf(dataSource, "p1")).toEqual(
       await structureOf(await connect("fresh"), "fresh"),
     );
 
@@ -271,6 +278,19 @@ describe("Schema migrations (Integration)", () => {
     const runner = dataSource.createQueryRunner();
     await new TrashIndexes1796947200000().up(runner);
     await runner.release();
+    expect(await structureOf(dataSource, "p1")).toEqual(
+      await structureOf(await connect("fresh"), "fresh"),
+    );
+  });
+
+  it("on the schema of production today, has no migration left and the structure of a new database", async () => {
+    const before = await connect("today", { migrations: [] });
+    await before.query(productionSchemaToday("today"));
+    await before.destroy();
+
+    const dataSource = await connect("today");
+    expect(await dataSource.runMigrations()).toEqual([]);
+    expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(await structureOf(dataSource, "today")).toEqual(
       await structureOf(await connect("fresh"), "fresh"),
     );
