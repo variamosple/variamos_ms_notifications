@@ -26,7 +26,7 @@ import {
   NOTIFICATIONS_MIGRATIONS_TABLE,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
 import { qualifiedName } from "../src/Infrastructure/Persistence/TypeORM/Migrations/qualifiedName.js";
-import { POSTGRES_IMAGE } from "./postgres-image.js";
+import { CONTAINER_HOOK_TIMEOUT_MS, POSTGRES_IMAGE } from "./postgres-image.js";
 
 const ENTITIES = [
   NotificationEntity,
@@ -139,7 +139,7 @@ describe("Schema migrations (Integration)", () => {
       if (dataSource.isInitialized) await dataSource.destroy();
     }
     await container?.stop();
-  });
+  }, CONTAINER_HOOK_TIMEOUT_MS);
 
   it("creates the tables of an empty schema exactly as the entities describe them", async () => {
     const dataSource = await connect("fresh");

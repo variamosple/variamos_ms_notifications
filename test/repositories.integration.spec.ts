@@ -19,6 +19,7 @@ import { NotificationTemplateTypeORMRepository } from "../src/Infrastructure/Per
 import { NotificationTypeORMRepository } from "../src/Infrastructure/Persistence/TypeORM/Repositories/NotificationTypeORMRepository.js";
 import { UserPreferencesTypeORMRepository } from "../src/Infrastructure/Persistence/TypeORM/Repositories/UserPreferencesTypeORMRepository.js";
 import { DbTestHelper, TEST_SCHEMA } from "./db-test-helper.js";
+import { CONTAINER_HOOK_TIMEOUT_MS } from "./postgres-image.js";
 
 describe("Repositories (Integration)", () => {
   let dbHelper: DbTestHelper;
@@ -48,7 +49,7 @@ describe("Repositories (Integration)", () => {
 
   afterAll(async () => {
     await dbHelper.stop();
-  });
+  }, CONTAINER_HOOK_TIMEOUT_MS);
 
   describe("UserPreferencesRepository", () => {
     it("should save and find user preferences", async () => {
