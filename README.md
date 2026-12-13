@@ -62,7 +62,7 @@ All routes are prefixed with `/notifications`.
 
 **Rate limits** (`429` with `Retry-After`): 600 requests per minute per client address, counted before the access token is checked, refused requests included; then 120 per minute per user. The health check and the internal send are not limited.
 
-**Answers:** a notification has `id`, `recipientId`, `templateKey`, `variables`, `metadata`, `isRead`, `readAt`, `createdAt` and `deletedAt`. The `actorId` given to the send is kept in the database but never answered: it is the account of an administrator.
+**Answers:** a notification has `id`, `templateKey`, `variables`, `metadata`, `isRead`, `readAt`, `createdAt` and `deletedAt`. Its recipient is always the user of the token: it is kept in the database but not answered. The `actorId` given to the send is kept in the database but never answered either: it is the account of an administrator.
 
 ### 1. Send a notification (internal call, `variamos_ms_admin` only)
 *   **POST** `/`, on the Docker network: nginx refuses it from the Internet and removes the header.

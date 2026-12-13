@@ -49,10 +49,10 @@ const readNotification = () =>
     readTime: READ,
     createdAt: CREATED,
   });
-// Every field a client receives, in JSON: the actor is not one (NOT-09)
+// Every field a client receives, in JSON: neither the actor (NOT-09) nor
+// the recipient, always the user of the token
 const READ_NOTIFICATION_BODY = {
   id: N1,
-  recipientId: "user-1",
   templateKey: "welcome",
   variables: { name: "Ana" },
   metadata: { link: "/bugs" },
@@ -281,6 +281,28 @@ describe("NotificationController HTTP contract", () => {
       expect(response.body).toHaveLength(1);
       expect(response.body[0]).not.toHaveProperty("actorId");
       expect(JSON.stringify(response.body)).not.toContain("admin-1");
+    });
+
+    // The recipient is always the user of the token: no client reads it
+    it("does not answer the recipient of a notification", async () => {
+      useCases.inbox.execute.mockResolvedValue([readNotification()]);
+      useCases.markAsRead.execute.mockResolvedValue(readNotification());
+      useCases.restore.execute.mockResolvedValue(readNotification());
+
+      const answers = [
+        await asUser(http().get("/notifications")).expect(HttpStatus.OK),
+        await asUser(http().patch(`/notifications/${N1}/read`)).expect(
+          HttpStatus.OK,
+        ),
+        await asUser(http().patch(`/notifications/${N1}/restore`)).expect(
+          HttpStatus.OK,
+        ),
+      ];
+
+      for (const answer of answers) {
+        expect(JSON.stringify(answer.body)).not.toContain("recipientId");
+        expect(JSON.stringify(answer.body)).not.toContain("user-1");
+      }
     });
 
     it("uses page 1, limit 10 and the inbox by default", async () => {

@@ -235,7 +235,9 @@ describe("AppModule (e2e)", () => {
         .expect(HttpStatus.OK);
 
       expect(response.body).toHaveLength(1);
-      expect(response.body[0].recipientId).toBe("user-1");
+      expect(response.body[0].templateKey).toBe("test_template");
+      // The recipient is the user of the token: not answered
+      expect(response.body[0]).not.toHaveProperty("recipientId");
     });
 
     it("DELETE /notifications/:id should move the notification to trash", async () => {
@@ -512,6 +514,9 @@ describe("AppModule (e2e)", () => {
       expect(receivedPayload.isRead).toBe(false);
       expect(receivedPayload.templateKey).toBe("test_template");
       expect(receivedPayload.variables).toEqual({ name: "WS Tester" });
+      // Neither the recipient nor the actor travels with it
+      expect(receivedPayload).not.toHaveProperty("recipientId");
+      expect(receivedPayload).not.toHaveProperty("actorId");
     });
 
     it("should dispatch notification when client connects with /variamos_ms_notifications namespace", async () => {
@@ -547,6 +552,9 @@ describe("AppModule (e2e)", () => {
       expect(receivedPayload.isRead).toBe(false);
       expect(receivedPayload.templateKey).toBe("test_template");
       expect(receivedPayload.variables).toEqual({ name: "Namespace Tester" });
+      // Neither the recipient nor the actor travels with it
+      expect(receivedPayload).not.toHaveProperty("recipientId");
+      expect(receivedPayload).not.toHaveProperty("actorId");
     });
 
     it("closes a socket when its token expires; the client connects again with a new one (ADM-N19)", async () => {

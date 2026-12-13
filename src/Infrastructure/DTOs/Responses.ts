@@ -7,10 +7,11 @@ import type { NotificationCounts } from "../../Domain/Repositories/INotification
 // entities does not change what the clients receive. The actor (the account
 // of the administrator who sent an announcement or assigned a bug) stays in
 // the database: no screen shows it, and it is an identifier of the platform
-// (NOT-09, EV-152), already left out of the realtime message.
+// (NOT-09, EV-152), already left out of the realtime message. The recipient
+// stays there too: it is always the user of the access token, who has no
+// use for it, and the realtime message leaves it out as well.
 export interface NotificationResponse {
   id: string;
-  recipientId: string;
   templateKey: string;
   variables: Record<string, JsonValue>;
   metadata: Record<string, JsonValue>;
@@ -47,7 +48,6 @@ export const toNotificationResponse = (
   notification: Notification,
 ): NotificationResponse => ({
   id: notification.id,
-  recipientId: notification.recipientId,
   templateKey: notification.templateKey,
   variables: notification.variables,
   metadata: notification.metadata,
