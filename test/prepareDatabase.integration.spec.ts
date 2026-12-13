@@ -12,7 +12,7 @@ import {
   prepareDatabase,
   readDatabaseEnvironment,
 } from "../src/Infrastructure/Persistence/TypeORM/prepareDatabase.js";
-import { POSTGRES_IMAGE } from "./postgres-image.js";
+import { CONTAINER_HOOK_TIMEOUT_MS, POSTGRES_IMAGE } from "./postgres-image.js";
 
 // ADM-N32: the production database says what it is, to every connection,
 // and a workstation does not migrate it
@@ -62,7 +62,7 @@ describe("prepareDatabase on PostgreSQL", () => {
 
   afterAll(async () => {
     await container?.stop();
-  });
+  }, CONTAINER_HOOK_TIMEOUT_MS);
 
   it("reads the setting of the database on a new connection", async () => {
     const dataSource = await connect();

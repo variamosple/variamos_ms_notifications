@@ -30,6 +30,7 @@ import {
 import { configureApplication } from "../src/Infrastructure/Config/configureApplication.js";
 import { NotificationTemplateEntity } from "../src/Infrastructure/Persistence/TypeORM/Entities/NotificationTemplateEntity.js";
 import { DbTestHelper, TEST_SCHEMA } from "./db-test-helper.js";
+import { CONTAINER_HOOK_TIMEOUT_MS } from "./postgres-image.js";
 
 /** What the gateway sends to a connected user, as far as these tests read it */
 type SocketNotification = {
@@ -163,7 +164,7 @@ describe("AppModule (e2e)", () => {
     rmSync(keyFolder, { recursive: true, force: true });
     vi.unstubAllEnvs();
     await dbHelper.stop();
-  });
+  }, CONTAINER_HOOK_TIMEOUT_MS);
 
   it("starts with its database reachable", async () => {
     const response = await request(app.getHttpServer())
