@@ -53,8 +53,18 @@ describe("decideAutomaticWrites", () => {
     allowRemote: undefined,
   };
 
-  it("lets a workstation write to its own database", () => {
-    expect(decideAutomaticWrites(workstation)).toEqual({ allowed: true });
+  it("lets a workstation write to its own database, and names its host", () => {
+    expect(decideAutomaticWrites(workstation)).toEqual({
+      allowed: true,
+      note: 'the database host "localhost" is taken for one of this machine or of the Compose project',
+    });
+  });
+
+  it("takes a name without a dot for a Compose service, and names it (ADM-N56)", () => {
+    expect(decideAutomaticWrites({ ...workstation, host: "db" })).toEqual({
+      allowed: true,
+      note: 'the database host "db" is taken for one of this machine or of the Compose project',
+    });
   });
 
   it("refuses the production database reached through a tunnel", () => {
@@ -117,7 +127,7 @@ describe("decideAutomaticWrites", () => {
     );
   });
 
-  it("always lets production write to its database", () => {
+  it("lets production write to the database that says it is production, and says so", () => {
     expect(
       decideAutomaticWrites({
         nodeEnv: "production",
@@ -125,13 +135,33 @@ describe("decideAutomaticWrites", () => {
         databaseEnvironment: "production",
         allowRemote: undefined,
       }),
-    ).toEqual({ allowed: true });
+    ).toEqual({
+      allowed: true,
+      note: 'the database says it is "production" (variamos.environment)',
+    });
   });
+
+  it.each(["development", "test"])(
+    "lets production write to a database marked %j, and says so (ADR-0153)",
+    (databaseEnvironment) => {
+      expect(
+        decideAutomaticWrites({
+          nodeEnv: "production",
+          host: "db",
+          databaseEnvironment,
+          allowRemote: undefined,
+        }),
+      ).toEqual({
+        allowed: true,
+        note: `the database says it is "${databaseEnvironment}" (variamos.environment)`,
+      });
+    },
+  );
 
   it("lets a local database marked for another environment be written", () => {
     expect(
       decideAutomaticWrites({ ...workstation, databaseEnvironment: "kit" }),
-    ).toEqual({ allowed: true });
+    ).toMatchObject({ allowed: true });
   });
 });
 
@@ -146,9 +176,11 @@ describe("refuseStart", () => {
   it.each(["development", "test", ""])(
     "refuses the production database when NODE_ENV is %j (NOT-16)",
     (nodeEnv) => {
-      expect(refuseStart({ ...marked, nodeEnv })).toBe(
-        `the database says it is the production database, and NODE_ENV is ${JSON.stringify(nodeEnv)}, not "production"`,
-      );
+      expect(refuseStart({ ...marked, nodeEnv })).toEqual({
+        reason: `the database says it is the production database, and NODE_ENV is ${JSON.stringify(nodeEnv)}, not "production"`,
+        remedy:
+          "Set NODE_ENV=production in production, or ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE=true on a workstation that must reach this database",
+      });
     },
   );
 
@@ -172,11 +204,51 @@ describe("refuseStart", () => {
   );
 
   it.each([null, "kit", "staging"])(
-    "lets a database that does not say production start (%j)",
+    "lets a database that does not say production start outside production (%j)",
     (databaseEnvironment) => {
       expect(
         refuseStart({ ...marked, host: "db.example.org", databaseEnvironment }),
       ).toBeNull();
     },
   );
+
+  describe("in production (ADR-0153)", () => {
+    const production: DatabaseTarget = {
+      nodeEnv: "production",
+      host: "db",
+      databaseEnvironment: null,
+      allowRemote: undefined,
+    };
+
+    it.each([
+      ["local", "db"],
+      ["remote", "db.example.org"],
+    ])("refuses a %s database that does not say what it is", (_label, host) => {
+      expect(refuseStart({ ...production, host })).toEqual({
+        reason:
+          "NODE_ENV is production and the database does not say what it is (no variamos.environment)",
+        remedy:
+          "Set it on the database: 'production' on the production one, another value (development, test) on any other",
+      });
+    });
+
+    it("takes an empty setting for no setting", () => {
+      expect(
+        refuseStart({ ...production, databaseEnvironment: "" }),
+      ).not.toBeNull();
+    });
+
+    it("keeps refusing when the variable allows remote writes", () => {
+      expect(
+        refuseStart({ ...production, allowRemote: "true" }),
+      ).not.toBeNull();
+    });
+
+    it.each(["production", "development", "test"])(
+      "lets it start on a database that says it is %j",
+      (databaseEnvironment) => {
+        expect(refuseStart({ ...production, databaseEnvironment })).toBeNull();
+      },
+    );
+  });
 });

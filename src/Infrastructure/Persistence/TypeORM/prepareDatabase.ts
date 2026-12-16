@@ -28,8 +28,10 @@ export async function readDatabaseEnvironment(
  * Applies the migrations at start, unless the database must not be written
  * without being asked (ADM-N32): outside production, a remote database or
  * the production one reached through a tunnel.
- * On the production database outside production, it throws instead, and
- * the service does not start (NOT-16).
+ * It throws instead, and the service does not start, on the production
+ * database outside production (NOT-16), and in production on a database
+ * that does not say what it is (ADR-0153).
+ * What the decision rests on is written before the migrations (ADM-N56).
  */
 export async function prepareDatabase(
   dataSource: Pick<DataSource, "query" | "runMigrations">,
@@ -45,7 +47,7 @@ export async function prepareDatabase(
   const refusal = refuseStart(target);
   if (refusal !== null) {
     throw new Error(
-      `${refusal}: the service does not start. Set NODE_ENV=production in production, or ${ALLOW_REMOTE_WRITES_VARIABLE}=true on a workstation that must reach this database.`,
+      `${refusal.reason}: the service does not start. ${refusal.remedy}.`,
     );
   }
   const decision = decideAutomaticWrites(target);
@@ -55,7 +57,11 @@ export async function prepareDatabase(
     );
     return decision;
   }
-  if (decision.warning) logger.warn(decision.warning);
+  if ("warning" in decision) {
+    logger.warn(decision.warning);
+  } else {
+    logger.log(decision.note);
+  }
   const applied = await dataSource.runMigrations();
   logger.log(`${applied.length} migration(s) applied`);
   return decision;
