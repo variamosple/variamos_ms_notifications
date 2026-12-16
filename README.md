@@ -198,3 +198,5 @@ npm run test      # Unit tests
 npm run test:e2e  # Integration & E2E (uses Docker Testcontainers)
 npm run lint      # Biome formatting
 ```
+
+The real e2e of `VariaMosAdmin` (its frontend and every service in Docker) runs in the `Real E2E` check of a pull request whose change reaches the image of the service: `src` outside the `*.spec.ts` tests, the dependencies, the `Dockerfile` or the build (`.github/workflows/e2e-real.yml`). It builds this pull request's commit; `variamos_ms_admin` comes from its branch of the same name when it exists, else from `main`. Every pull request to `main` gets the check: when no file of the image changes, the e2e is skipped and the check succeeds at once. To run it on any branch: `gh workflow run e2e.yml --repo variamosple/VariaMosAdmin -f notifications_ref=BRANCH`.
