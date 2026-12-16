@@ -39,7 +39,7 @@ The service reads its database connection from these variables only: it has no b
 
 `VARIAMOS_PUBLIC_KEY_PATH` is the file of the public key of `variamos_ms_admin`, the key of the session tokens (a relative path is read from the working directory). The service verifies with it the signed access tokens (RS256, ADR-0126). It is read once, at start-up: the log says whether it is used. A missing, unreadable, private or non-RSA key turns every access token away (`401`) until the service restarts, and the log names the reason, never the path. The internal token signs no access token: it only opens the internal send.
 
-Outside production, the service does not migrate a remote database, nor the production database reached through a tunnel: the production database carries the setting `variamos.environment = 'production'`. `ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE=true` allows the migrations anyway.
+Outside production, the service does not migrate a remote database, nor the production database reached through a tunnel: the production database carries the setting `variamos.environment = 'production'`. `ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE=true` allows the migrations anyway. With `NODE_ENV=production` (the default of the image), the database must say what it is: without `variamos.environment`, the service stops with code 1 before migrating, and the variable does not change that. Set `'production'` on the production database only, another value on any other (`development` in the development kit, `test` on a throwaway database). At each start, the log says what the database declares, or, outside production, which host the service takes for a local one.
 
 ---
 

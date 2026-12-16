@@ -10,7 +10,7 @@ const SCHEDULE = { firstRunMs: 1_000, everyMs: 10_000 };
 /** The gate as main.ts leaves it after a start that allowed the writes */
 const allowed = (): AutomaticWritesGate => {
   const gate = new AutomaticWritesGate();
-  gate.record({ allowed: true });
+  gate.record({ allowed: true, note: 'the database says it is "test"' });
   return gate;
 };
 

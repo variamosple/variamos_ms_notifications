@@ -19,14 +19,17 @@ import { CONTAINER_HOOK_TIMEOUT_MS, POSTGRES_IMAGE } from "./postgres-image.js";
 describe("prepareDatabase on PostgreSQL", () => {
   let container: StartedPostgreSqlContainer;
 
-  const connect = async () => {
+  // A second database of the same server carries no setting (ADR-0153)
+  const UNMARKED_DATABASE = "unmarked";
+
+  const connect = async (database = container.getDatabase()) => {
     const dataSource = new DataSource({
       type: "postgres",
       host: container.getHost(),
       port: container.getPort(),
       username: container.getUsername(),
       password: container.getPassword(),
-      database: container.getDatabase(),
+      database,
       schema: "public",
       migrations: NOTIFICATIONS_MIGRATIONS,
       migrationsTableName: NOTIFICATIONS_MIGRATIONS_TABLE,
@@ -34,8 +37,8 @@ describe("prepareDatabase on PostgreSQL", () => {
     return dataSource.initialize();
   };
 
-  const migrationCount = async () => {
-    const dataSource = await connect();
+  const migrationCount = async (database?: string) => {
+    const dataSource = await connect(database);
     try {
       const [row] = await dataSource.query(
         "SELECT count(*)::int AS n FROM information_schema.tables WHERE table_name = $1",
@@ -57,6 +60,7 @@ describe("prepareDatabase on PostgreSQL", () => {
     await dataSource.query(
       `ALTER DATABASE "${container.getDatabase()}" SET variamos.environment = 'production'`,
     );
+    await dataSource.query(`CREATE DATABASE "${UNMARKED_DATABASE}"`);
     await dataSource.destroy();
   }, 120_000);
 
@@ -99,5 +103,24 @@ describe("prepareDatabase on PostgreSQL", () => {
       await dataSource.destroy();
     }
     await expect(migrationCount()).resolves.toBe(1);
+  });
+
+  it("refuses to start in production on a database without the setting, and leaves it untouched (ADR-0153)", async () => {
+    const dataSource = await connect(UNMARKED_DATABASE);
+    try {
+      await expect(readDatabaseEnvironment(dataSource)).resolves.toBeNull();
+      await expect(
+        prepareDatabase(
+          dataSource,
+          { NODE_ENV: "production", DATABASE_HOST: "db" },
+          logger(),
+        ),
+      ).rejects.toThrow(
+        "NODE_ENV is production and the database does not say what it is",
+      );
+    } finally {
+      await dataSource.destroy();
+    }
+    await expect(migrationCount(UNMARKED_DATABASE)).resolves.toBe(0);
   });
 });

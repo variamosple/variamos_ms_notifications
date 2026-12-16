@@ -43,7 +43,7 @@ describe("prepareDatabase", () => {
           logger(),
         ),
       ).rejects.toThrow(
-        /the database says it is the production database, and NODE_ENV is .*: the service does not start/,
+        /the database says it is the production database, and NODE_ENV is .*: the service does not start\. Set NODE_ENV=production in production, or ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE=true on a workstation that must reach this database\.$/,
       );
       expect(database.runMigrations).not.toHaveBeenCalled();
     },
@@ -104,16 +104,66 @@ describe("prepareDatabase", () => {
     expect(log.warn).not.toHaveBeenCalled();
   });
 
-  it("migrates in production, whatever the database says", async () => {
-    const database = fakeDatabase("production");
+  it.each(["production", "test"])(
+    "migrates in production on a database marked %j, and says so first",
+    async (environment) => {
+      const database = fakeDatabase(environment);
+      const log = logger();
+
+      await prepareDatabase(
+        database as never,
+        { NODE_ENV: "production", DATABASE_HOST: "database" },
+        log,
+      );
+
+      expect(database.runMigrations).toHaveBeenCalledOnce();
+      expect(log.log.mock.calls).toEqual([
+        [`the database says it is "${environment}" (variamos.environment)`],
+        ["2 migration(s) applied"],
+      ]);
+      expect(log.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["unmarked", { DATABASE_HOST: "database" }],
+    [
+      "unmarked even with the variable",
+      {
+        DATABASE_HOST: "database",
+        ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE: "true",
+      },
+    ],
+  ])(
+    "refuses to start in production on an %s database (ADR-0153)",
+    async (_label, env) => {
+      const database = fakeDatabase(null);
+
+      await expect(
+        prepareDatabase(
+          database as never,
+          { NODE_ENV: "production", ...env },
+          logger(),
+        ),
+      ).rejects.toThrow(
+        "NODE_ENV is production and the database does not say what it is (no variamos.environment): the service does not start. Set it on the database: 'production' on the production one, another value (development, test) on any other.",
+      );
+      expect(database.runMigrations).not.toHaveBeenCalled();
+    },
+  );
+
+  it("names the local host it trusts before migrating (ADM-N56)", async () => {
+    const log = logger();
 
     await prepareDatabase(
-      database as never,
-      { NODE_ENV: "production", DATABASE_HOST: "database" },
-      logger(),
+      fakeDatabase(null) as never,
+      { NODE_ENV: "development", DATABASE_HOST: "db" },
+      log,
     );
 
-    expect(database.runMigrations).toHaveBeenCalledOnce();
+    expect(log.log.mock.calls[0]).toEqual([
+      'the database host "db" is taken for one of this machine or of the Compose project',
+    ]);
   });
 
   it("migrates a remote database when the variable allows it, with a warning", async () => {
