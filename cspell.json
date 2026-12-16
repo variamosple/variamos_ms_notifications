@@ -40,7 +40,9 @@
     "aquasec",
     "pipefail",
     "mktemp",
-    "trixie"
+    "trixie",
+    "isready",
+    "psql"
   ],
   "ignorePaths": [
     "node_modules/**",

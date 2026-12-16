@@ -94,7 +94,7 @@ jobs:
         bash scripts/scan-image.sh image-to-check
 
     # The image must refuse to start on a configuration it cannot run with,
-    # and run on a complete one (EV-45). Placeholder values only.
+    # and run on a complete one (EV-45, ADR-0153). Placeholder values only.
     - name: Run the container smoke test
       run: |
         # Without its secrets, in production
@@ -122,6 +122,42 @@ jobs:
         fi
         docker stop test-app
         docker rm test-app
+        # In production, a database that does not say which one it is must
+        # be refused (ADR-0153); one that says it is a test one, with the
+        # schema its owner creates in production, must be migrated and served
+        docker network create smoke
+        docker run -d --name test-db --network smoke -e POSTGRES_PASSWORD=ci \
+          postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        for _ in $(seq 30); do
+          docker exec test-db pg_isready -h 127.0.0.1 -U postgres >/dev/null && break
+          sleep 2
+        done
+        db_env=(-e NODE_ENV=production -e DATABASE_HOST=test-db
+          -e DATABASE_USERNAME=postgres -e DATABASE_PASSWORD=ci -e DATABASE_NAME=postgres
+          -e NOTIFICATION_INTERNAL_TOKEN=ci-placeholder-token-of-32-characters)
+        code=0; log=$(timeout 60 docker run --rm --network smoke "${db_env[@]}" image-to-check 2>&1) || code=$?
+        if [ "$code" -ne 1 ] || ! grep -q "the database does not say what it is" <<< "$log"; then
+          echo "Error: without variamos.environment, the container must stop with code 1 and say why (got $code)"
+          echo "$log"
+          exit 1
+        fi
+        docker exec test-db psql -U postgres -v ON_ERROR_STOP=1 \
+          -c "ALTER DATABASE postgres SET variamos.environment = 'test'" \
+          -c 'CREATE SCHEMA variamos_notifications'
+        docker run -d --name test-app --network smoke -p 127.0.0.1:3005:3005 "${db_env[@]}" image-to-check
+        health=""
+        for _ in $(seq 30); do
+          health=$(curl -fsS http://127.0.0.1:3005/health 2>/dev/null) && break
+          sleep 2
+        done
+        if ! grep -q '"status":"UP"' <<< "$health"; then
+          echo "Error: on a database marked test, /health must answer UP (got: $health)"
+          docker logs test-app
+          exit 1
+        fi
+        docker logs test-app 2>&1 | grep 'the database says it is "test"'
+        docker rm -f test-app test-db
+        docker network rm smoke
 
     - name: Verify production build
       run: |
