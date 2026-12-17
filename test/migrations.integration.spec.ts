@@ -125,13 +125,38 @@ describe("Schema migrations (Integration)", () => {
     ),
   });
 
+  // Each test builds the schemas it reads, under names of its own, and reads
+  // nothing that another test left: the tests run in a random order
+  // (ADR-0157)
+  const createSchema = async (schema: string) => {
+    const admin = await connect("public", { migrations: [] });
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    await admin.destroy();
+  };
+
+  // A new database: an empty schema, then every migration
+  const newDatabase = async (schema: string) => {
+    await createSchema(schema);
+    const dataSource = await connect(schema);
+    await dataSource.runMigrations();
+    return dataSource;
+  };
+
+  // A schema of production, loaded from its dump, before any migration runs;
+  // the caller closes the connection it gets
+  const loadProduction = async (
+    schema: string,
+    dump: (schema: string) => string,
+  ) => {
+    await createSchema(schema);
+    const before = await connect(schema, { migrations: [] });
+    await before.query(dump(schema));
+    return before;
+  };
+
   beforeAll(async () => {
     // The PostgreSQL of production (NOT-19)
     container = await new PostgreSqlContainer(POSTGRES_IMAGE).start();
-    const admin = await connect("public");
-    await admin.query(
-      'CREATE SCHEMA "fresh"; CREATE SCHEMA "legacy"; CREATE SCHEMA "rerun"; CREATE SCHEMA "p1"; CREATE SCHEMA "today"',
-    );
   }, 60000);
 
   afterAll(async () => {
@@ -142,7 +167,8 @@ describe("Schema migrations (Integration)", () => {
   }, CONTAINER_HOOK_TIMEOUT_MS);
 
   it("creates the tables of an empty schema exactly as the entities describe them", async () => {
-    const dataSource = await connect("fresh");
+    await createSchema("created");
+    const dataSource = await connect("created");
 
     const applied = await dataSource.runMigrations();
 
@@ -154,7 +180,7 @@ describe("Schema migrations (Integration)", () => {
       "TrashIndexes1796947200000",
     ]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
-    expect(await tablesOf(dataSource, "fresh")).toEqual([
+    expect(await tablesOf(dataSource, "created")).toEqual([
       "notification_templates",
       "notifications",
       "notifications_migrations",
@@ -163,7 +189,7 @@ describe("Schema migrations (Integration)", () => {
     // A new database accepts the sends of the platform (EV-99)
     expect(
       await dataSource.query(
-        'SELECT "key" FROM "fresh"."notification_templates" ORDER BY 1',
+        'SELECT "key" FROM "created"."notification_templates" ORDER BY 1',
       ),
     ).toEqual(
       PLATFORM_TEMPLATES.map((t) => ({ key: t.key })).sort((a, b) =>
@@ -173,8 +199,7 @@ describe("Schema migrations (Integration)", () => {
   });
 
   it("leaves the production tables and their rows untouched", async () => {
-    const before = await connect("legacy", { migrations: [] });
-    await before.query(productionSchema("legacy"));
+    const before = await loadProduction("legacy", productionSchema);
     await before.query(
       `INSERT INTO "legacy"."notifications" ("id", "recipient_id", "template_key", "variables")
        VALUES ('7d0f3e1c-3f43-4f7e-9d54-4b8f0a6a7d11', 'user-1', 'welcome', '{"name":"Ada"}')`,
@@ -252,18 +277,19 @@ describe("Schema migrations (Integration)", () => {
   });
 
   it("gives a new database the same structure as production", async () => {
-    const fresh = await connect("fresh");
-    const legacy = await connect("legacy");
+    const fresh = await newDatabase("compared_new");
+    await (await loadProduction("compared_legacy", productionSchema)).destroy();
+    const legacy = await connect("compared_legacy");
+    await legacy.runMigrations();
 
-    expect(await structureOf(fresh, "fresh")).toEqual(
-      await structureOf(legacy, "legacy"),
+    expect(await structureOf(fresh, "compared_new")).toEqual(
+      await structureOf(legacy, "compared_legacy"),
     );
   });
 
   it("on the schema of production after P1, applies only the later migrations", async () => {
-    const before = await connect("p1", { migrations: [] });
-    await before.query(productionSchemaAfterP1("p1"));
-    await before.destroy();
+    await (await loadProduction("p1", productionSchemaAfterP1)).destroy();
+    const reference = await newDatabase("p1_reference");
 
     const dataSource = await connect("p1");
     expect((await dataSource.runMigrations()).map((m) => m.name)).toEqual([
@@ -271,7 +297,7 @@ describe("Schema migrations (Integration)", () => {
     ]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(await structureOf(dataSource, "p1")).toEqual(
-      await structureOf(await connect("fresh"), "fresh"),
+      await structureOf(reference, "p1_reference"),
     );
 
     // Replayed, the migration changes nothing and does not fail
@@ -279,24 +305,24 @@ describe("Schema migrations (Integration)", () => {
     await new TrashIndexes1796947200000().up(runner);
     await runner.release();
     expect(await structureOf(dataSource, "p1")).toEqual(
-      await structureOf(await connect("fresh"), "fresh"),
+      await structureOf(reference, "p1_reference"),
     );
   });
 
   it("on the schema of production today, has no migration left and the structure of a new database", async () => {
-    const before = await connect("today", { migrations: [] });
-    await before.query(productionSchemaToday("today"));
-    await before.destroy();
+    await (await loadProduction("today", productionSchemaToday)).destroy();
+    const reference = await newDatabase("today_reference");
 
     const dataSource = await connect("today");
     expect(await dataSource.runMigrations()).toEqual([]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(await structureOf(dataSource, "today")).toEqual(
-      await structureOf(await connect("fresh"), "fresh"),
+      await structureOf(reference, "today_reference"),
     );
   });
 
   it("applies each migration once", async () => {
+    await createSchema("rerun");
     const first = await connect("rerun");
     await first.runMigrations();
     await first.destroy();
@@ -312,22 +338,22 @@ describe("Schema migrations (Integration)", () => {
   });
 
   it("reverts each migration in turn, then refuses to revert the baseline", async () => {
-    const dataSource = await connect("fresh");
+    const dataSource = await newDatabase("reverted");
     const indexes = (name: string) =>
       dataSource.query(
-        `SELECT indexname FROM pg_indexes WHERE schemaname = 'fresh' AND indexname = $1`,
+        `SELECT indexname FROM pg_indexes WHERE schemaname = 'reverted' AND indexname = $1`,
         [name],
       );
     const templateCount = async () =>
       (
         await dataSource.query(
-          'SELECT count(*)::int AS n FROM "fresh"."notification_templates"',
+          'SELECT count(*)::int AS n FROM "reverted"."notification_templates"',
         )
       )[0].n;
     const eventIdColumns = () =>
       dataSource.query(
         `SELECT column_name FROM information_schema.columns
-          WHERE table_schema = 'fresh' AND table_name = 'notifications' AND column_name = 'event_id'`,
+          WHERE table_schema = 'reverted' AND table_name = 'notifications' AND column_name = 'event_id'`,
       );
     expect(await indexes(INBOX_INDEX)).toHaveLength(1);
     expect(await indexes(EVENT_RECIPIENT_INDEX)).toHaveLength(1);
@@ -352,7 +378,7 @@ describe("Schema migrations (Integration)", () => {
     await expect(dataSource.undoLastMigration()).rejects.toThrow(
       "The baseline migration cannot be reverted.",
     );
-    expect(await tablesOf(dataSource, "fresh")).toContain("notifications");
+    expect(await tablesOf(dataSource, "reverted")).toContain("notifications");
   });
 
   // EV-142 P1: the tables leave the shared schema by ALTER TABLE ... SET
@@ -402,19 +428,40 @@ describe("Schema migrations (Integration)", () => {
         ),
       ]);
 
-    it("finds its history in the new schema and replays nothing", async () => {
-      const shared = await connect("moved_from");
-      await shared.query('CREATE SCHEMA "moved_from"');
+    // The shared schema of before the move: every migration, and one row in
+    // each table of the service
+    const sharedSchemaWithRows = async (schema: string) => {
+      await createSchema(schema);
+      const shared = await connect(schema);
       expect(await shared.runMigrations()).toHaveLength(
         NOTIFICATIONS_MIGRATIONS.length,
       );
       await shared.query(
-        `INSERT INTO "moved_from"."notifications" ("id", "recipient_id", "template_key")
+        `INSERT INTO "${schema}"."notifications" ("id", "recipient_id", "template_key")
          VALUES ('5b7f0c3a-1d2e-4f60-8a9b-0c1d2e3f4a5b', 'user-1', 'admin_alert')`,
       );
       await shared.query(
-        `INSERT INTO "moved_from"."user_preferences" ("user_id") VALUES ('user-1')`,
+        `INSERT INTO "${schema}"."user_preferences" ("user_id") VALUES ('user-1')`,
       );
+      return shared;
+    };
+
+    // A later migration applied in the new schema, then reverted: what it
+    // applied, and the tables of both schemas while it was there
+    const applyAndRevertLater = async (schema: string, former: string) => {
+      const later = await connect(schema, {
+        migrations: [...NOTIFICATIONS_MIGRATIONS, LaterMigration1799999999999],
+      });
+      const applied = (await later.runMigrations()).map((m) => m.name);
+      const tables = await tablesOf(later, schema);
+      const formerTables = await tablesOf(later, former);
+      await later.undoLastMigration();
+      await later.destroy();
+      return { applied, tables, formerTables };
+    };
+
+    it("finds its history in the new schema and replays nothing", async () => {
+      const shared = await sharedSchemaWithRows("moved_from");
       const before = await rowsOf(shared, "moved_from");
       const structureBefore = await structureOf(shared, "moved_from");
       await shared.destroy();
@@ -436,28 +483,26 @@ describe("Schema migrations (Integration)", () => {
       await own.destroy();
 
       // A later migration lands in the new schema, and is recorded there
-      const later = await connect("moved_to", {
-        migrations: [...NOTIFICATIONS_MIGRATIONS, LaterMigration1799999999999],
-      });
-      expect((await later.runMigrations()).map((m) => m.name)).toEqual([
-        "LaterMigration1799999999999",
-      ]);
-      expect(await tablesOf(later, "moved_to")).toContain("later_table");
-      expect(await tablesOf(later, "moved_from")).toEqual([]);
-      await later.undoLastMigration();
-      await later.destroy();
+      const later = await applyAndRevertLater("moved_to", "moved_from");
+      expect(later.applied).toEqual(["LaterMigration1799999999999"]);
+      expect(later.tables).toContain("later_table");
+      expect(later.formerTables).toEqual([]);
     });
 
     it("finds it again after the way back, still replaying nothing", async () => {
-      await moveTables("moved_to", "moved_from");
+      await (await sharedSchemaWithRows("back_from")).destroy();
+      await moveTables("back_from", "back_to");
+      await applyAndRevertLater("back_to", "back_from");
 
-      const back = await connect("moved_from");
+      await moveTables("back_to", "back_from");
+
+      const back = await connect("back_from");
       expect(await back.runMigrations()).toEqual([]);
-      expect(await tablesOf(back, "moved_from")).toEqual(TABLES);
-      expect(await tablesOf(back, "moved_to")).toEqual([]);
+      expect(await tablesOf(back, "back_from")).toEqual(TABLES);
+      expect(await tablesOf(back, "back_to")).toEqual([]);
       const [notifications, preferences, migrations] = await rowsOf(
         back,
-        "moved_from",
+        "back_from",
       );
       expect(notifications).toEqual([{ recipient_id: "user-1" }]);
       expect(preferences).toEqual([{ user_id: "user-1" }]);
