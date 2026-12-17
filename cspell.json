@@ -23,6 +23,8 @@
     "linklocal",
     "uniquelocal",
     "nosniff",
+    "noopen",
+    "SAMEORIGIN",
     "taze",
     "unstub",
     "usecases",
