@@ -446,25 +446,18 @@ describe("AppModule (e2e)", () => {
       await app.listen(0);
       const serverUrl = await app.getUrl();
       const token = await userToken("user-ws-cap");
-      const connect = async (namespace: string) => {
-        const client = openSocket(`${serverUrl}${namespace}`, {
+      const socketTo = (namespace: string) =>
+        openSocket(`${serverUrl}${namespace}`, {
           auth: { token },
           forceNew: true,
           transports: ["websocket"],
         });
-        const settled = Promise.race([
-          nextEvent<void>(client, "connect").then(() => "connect"),
-          nextEvent<string>(client, "disconnect"),
-        ]);
+      const connect = async (namespace: string) => {
+        const client = socketTo(namespace);
+        const connected = nextEvent<void>(client, "connect");
         client.connect();
-        await settled;
-        // A refused socket connects, then is disconnected after the checks
-        return Promise.race([
-          nextEvent<string>(client, "disconnect"),
-          new Promise((resolve) => {
-            setTimeout(() => resolve("open"), 300);
-          }),
-        ]);
+        await connected;
+        return client;
       };
 
       const open = await Promise.all([
@@ -473,10 +466,34 @@ describe("AppModule (e2e)", () => {
           connect("/variamos_ms_notifications"),
         ),
       ]);
-      const eleventh = await connect("/");
+      // A socket connects first, and joins the room of its account only
+      // once the server has checked it: a notification to the account
+      // reaches all ten when all ten are counted. A fixed wait for a
+      // disconnection that does not come failed when the checks took
+      // longer than the wait (EV-94)
+      const received = open.map((client) =>
+        nextEvent<SocketNotification>(client, "notification"),
+      );
+      await request(app.getHttpServer())
+        .post("/notifications")
+        .set("x-internal-token", internalToken)
+        .send({
+          recipients: { userIds: ["user-ws-cap"] },
+          templateKey: "test_template",
+          variables: { name: "Cap" },
+        })
+        .expect(HttpStatus.CREATED);
+      await Promise.all(received);
 
-      expect(open).toEqual(new Array(10).fill("open"));
-      expect(eleventh).toBe("io server disconnect");
+      // The eleventh connects, then the server disconnects it after the checks
+      const eleventh = socketTo("/");
+      const refused = nextEvent<string>(eleventh, "disconnect");
+      eleventh.connect();
+
+      await expect(refused).resolves.toBe("io server disconnect");
+      expect(open.map((client) => client.connected)).toEqual(
+        new Array(10).fill(true),
+      );
     });
 
     it("should dispatch notification to connected WebSocket clients in real-time", async () => {

@@ -19,9 +19,6 @@ import { CONTAINER_HOOK_TIMEOUT_MS, POSTGRES_IMAGE } from "./postgres-image.js";
 describe("prepareDatabase on PostgreSQL", () => {
   let container: StartedPostgreSqlContainer;
 
-  // A second database of the same server carries no setting (ADR-0153)
-  const UNMARKED_DATABASE = "unmarked";
-
   const connect = async (database = container.getDatabase()) => {
     const dataSource = new DataSource({
       type: "postgres",
@@ -37,7 +34,7 @@ describe("prepareDatabase on PostgreSQL", () => {
     return dataSource.initialize();
   };
 
-  const migrationCount = async (database?: string) => {
+  const migrationCount = async (database: string) => {
     const dataSource = await connect(database);
     try {
       const [row] = await dataSource.query(
@@ -50,18 +47,34 @@ describe("prepareDatabase on PostgreSQL", () => {
     }
   };
 
+  // Each test gets a database of its own on the server, marked as production
+  // or not, and reads nothing that another test wrote: the tests run in a
+  // random order (ADR-0157). A database without the setting stands for one
+  // that does not say what it is (ADR-0153).
+  const createDatabase = async (
+    name: string,
+    { marked }: { marked: boolean },
+  ) => {
+    const admin = await connect();
+    try {
+      await admin.query(`CREATE DATABASE "${name}"`);
+      if (marked) {
+        await admin.query(
+          `ALTER DATABASE "${name}" SET variamos.environment = 'production'`,
+        );
+      }
+    } finally {
+      await admin.destroy();
+    }
+    return name;
+  };
+
   const logger = () => ({ log: vi.fn(), warn: vi.fn() });
   const workstation = { NODE_ENV: "development", DATABASE_HOST: "localhost" };
 
   beforeAll(async () => {
     // The PostgreSQL of production (NOT-19)
     container = await new PostgreSqlContainer(POSTGRES_IMAGE).start();
-    const dataSource = await connect();
-    await dataSource.query(
-      `ALTER DATABASE "${container.getDatabase()}" SET variamos.environment = 'production'`,
-    );
-    await dataSource.query(`CREATE DATABASE "${UNMARKED_DATABASE}"`);
-    await dataSource.destroy();
   }, 120_000);
 
   afterAll(async () => {
@@ -69,7 +82,9 @@ describe("prepareDatabase on PostgreSQL", () => {
   }, CONTAINER_HOOK_TIMEOUT_MS);
 
   it("reads the setting of the database on a new connection", async () => {
-    const dataSource = await connect();
+    const dataSource = await connect(
+      await createDatabase("marked_read", { marked: true }),
+    );
     try {
       await expect(readDatabaseEnvironment(dataSource)).resolves.toBe(
         "production",
@@ -80,7 +95,8 @@ describe("prepareDatabase on PostgreSQL", () => {
   });
 
   it("refuses to start on the marked database from a workstation, and leaves it untouched", async () => {
-    const dataSource = await connect();
+    const database = await createDatabase("marked_refused", { marked: true });
+    const dataSource = await connect(database);
     try {
       await expect(
         prepareDatabase(dataSource, workstation, logger()),
@@ -88,11 +104,12 @@ describe("prepareDatabase on PostgreSQL", () => {
     } finally {
       await dataSource.destroy();
     }
-    await expect(migrationCount()).resolves.toBe(0);
+    await expect(migrationCount(database)).resolves.toBe(0);
   });
 
   it("migrates it when the variable allows it", async () => {
-    const dataSource = await connect();
+    const database = await createDatabase("marked_migrated", { marked: true });
+    const dataSource = await connect(database);
     try {
       await prepareDatabase(
         dataSource,
@@ -102,11 +119,12 @@ describe("prepareDatabase on PostgreSQL", () => {
     } finally {
       await dataSource.destroy();
     }
-    await expect(migrationCount()).resolves.toBe(1);
+    await expect(migrationCount(database)).resolves.toBe(1);
   });
 
   it("refuses to start in production on a database without the setting, and leaves it untouched (ADR-0153)", async () => {
-    const dataSource = await connect(UNMARKED_DATABASE);
+    const database = await createDatabase("unmarked", { marked: false });
+    const dataSource = await connect(database);
     try {
       await expect(readDatabaseEnvironment(dataSource)).resolves.toBeNull();
       await expect(
@@ -121,6 +139,6 @@ describe("prepareDatabase on PostgreSQL", () => {
     } finally {
       await dataSource.destroy();
     }
-    await expect(migrationCount(UNMARKED_DATABASE)).resolves.toBe(0);
+    await expect(migrationCount(database)).resolves.toBe(0);
   });
 });
