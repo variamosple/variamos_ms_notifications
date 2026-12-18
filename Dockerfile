@@ -2,7 +2,7 @@
 # same commit start from the same bytes, and Dependabot (docker) proposes
 # each new digest in a pull request (NOT-18)
 # Build stage: the development dependencies compile the code, then leave
-FROM node:26-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3 AS build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 
 WORKDIR /service
 # Dependencies first: a change of the source code reuses this layer
@@ -15,7 +15,7 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
 # Run stage: the compiled code and the production dependencies only (EV-102)
-FROM node:26-alpine@sha256:df75aada7d777a1df91caffb68473c444bd6c9704280d878e6d66b4f638a58d3
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 # npm and npx only install packages: the service starts with node and its
 # health check uses wget, and no command runs them in the container (server,
