@@ -74,8 +74,8 @@ describe("The migration account on PostgreSQL", () => {
 
   it("creates the tables for their owner; the service writes data and changes no structure", async () => {
     const env = {
-      ...(await createAccounts("both")),
-      DATABASE_MIGRATION_USERNAME: "both_migrator",
+      ...(await createAccounts("split")),
+      DATABASE_MIGRATION_USERNAME: "split_migrator",
       DATABASE_MIGRATION_PASSWORD: PASSWORD,
     };
 
@@ -88,24 +88,24 @@ describe("The migration account on PostgreSQL", () => {
       );
       expect(
         await setup.query(
-          "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname = 'both'",
+          "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname = 'split'",
         ),
-      ).toEqual([{ tableowner: "both_owner" }]);
+      ).toEqual([{ tableowner: "split_owner" }]);
       // Closed before the service answers
       expect(
         await setup.query(
-          "SELECT 1 FROM pg_stat_activity WHERE usename = 'both_migrator'",
+          "SELECT 1 FROM pg_stat_activity WHERE usename = 'split_migrator'",
         ),
       ).toEqual([]);
 
       await service.query(
-        "INSERT INTO both.notification_templates (key, title_template, body_template) VALUES ('k', 't', 'b')",
+        "INSERT INTO split.notification_templates (key, title_template, body_template) VALUES ('k', 't', 'b')",
       );
       for (const statement of [
-        "ALTER TABLE both.notifications ADD COLUMN extra text",
-        "DROP TABLE both.notifications",
-        "TRUNCATE both.notifications",
-        "CREATE TABLE both.extra (id int)",
+        "ALTER TABLE split.notifications ADD COLUMN extra text",
+        "DROP TABLE split.notifications",
+        "TRUNCATE split.notifications",
+        "CREATE TABLE split.extra (id int)",
       ]) {
         await expect(service.query(statement)).rejects.toThrow(
           /must be owner|permission denied/,
