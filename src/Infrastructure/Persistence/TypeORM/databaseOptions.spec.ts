@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type EnvConfig, readEnv } from "../../Config/env.config.js";
-import { databaseOptions } from "./databaseOptions.js";
+import { databaseOptions, migrationOptions } from "./databaseOptions.js";
 
 const config = (env: Record<string, string>): EnvConfig => readEnv(env);
 
@@ -47,5 +47,37 @@ describe("databaseOptions", () => {
   // true: node-postgres checks the certificate, never rejectUnauthorized: false
   it("checks the server certificate with TLS", () => {
     expect(databaseOptions(config({ DATABASE_SSL: "true" })).ssl).toBe(true);
+  });
+});
+
+describe("migrationOptions", () => {
+  const service = {
+    DATABASE_HOST: "db",
+    DATABASE_USERNAME: "notifications",
+    DATABASE_PASSWORD: "test-password",
+    DATABASE_NAME: "notifications",
+  };
+
+  it("gives no connection without a migration account", () => {
+    expect(migrationOptions(config(service))).toBeNull();
+  });
+
+  it("changes the account only: same database, schema and migrations", () => {
+    const env = config({
+      ...service,
+      DATABASE_MIGRATION_USERNAME: "migrator",
+      DATABASE_MIGRATION_PASSWORD: "migration-password",
+    });
+
+    expect(migrationOptions(env)).toEqual({
+      ...databaseOptions(env),
+      username: "migrator",
+      password: "migration-password",
+      poolSize: 1,
+    });
+    expect(databaseOptions(env)).toMatchObject({
+      username: "notifications",
+      password: "test-password",
+    });
   });
 });

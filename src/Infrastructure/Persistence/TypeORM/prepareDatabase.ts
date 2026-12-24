@@ -1,4 +1,4 @@
-import type { DataSource } from "typeorm";
+import { DataSource } from "typeorm";
 import {
   ALLOW_REMOTE_WRITES_VARIABLE,
   type AutomaticWrites,
@@ -7,6 +7,8 @@ import {
   decideAutomaticWrites,
   refuseStart,
 } from "../../Config/automaticWrites.js";
+import { readEnv } from "../../Config/env.config.js";
+import { migrationOptions } from "./databaseOptions.js";
 
 interface StartLogger {
   log(message: string): void;
@@ -24,6 +26,39 @@ export async function readDatabaseEnvironment(
   return rows[0]?.value || null;
 }
 
+type Migrated = Pick<DataSource, "runMigrations">;
+type MigrationConnection = Migrated &
+  Pick<DataSource, "initialize" | "destroy">;
+
+/** The connection of the migration account; null when none is set (EV-69) */
+export function migrationConnection(
+  env: NodeJS.ProcessEnv,
+): MigrationConnection | null {
+  if (!env.DATABASE_MIGRATION_USERNAME) return null;
+  const options = migrationOptions(readEnv(env));
+  return options && new DataSource(options);
+}
+
+/**
+ * Runs the migrations on the connection of the migration account, closed
+ * before the service answers, or on the one of the service without it.
+ */
+async function applyMigrations(
+  service: Migrated,
+  migration: MigrationConnection | null,
+): Promise<string> {
+  if (!migration) {
+    return `${(await service.runMigrations()).length} migration(s) applied`;
+  }
+  await migration.initialize();
+  try {
+    const applied = await migration.runMigrations();
+    return `${applied.length} migration(s) applied by the migration account`;
+  } finally {
+    await migration.destroy();
+  }
+}
+
 /**
  * Applies the migrations at start, unless the database must not be written
  * without being asked (ADM-N32): outside production, a remote database or
@@ -37,6 +72,7 @@ export async function prepareDatabase(
   dataSource: Pick<DataSource, "query" | "runMigrations">,
   env: NodeJS.ProcessEnv,
   logger: StartLogger,
+  connectMigration = migrationConnection,
 ): Promise<AutomaticWrites> {
   const target: DatabaseTarget = {
     nodeEnv: env.NODE_ENV ?? "",
@@ -62,7 +98,6 @@ export async function prepareDatabase(
   } else {
     logger.log(decision.note);
   }
-  const applied = await dataSource.runMigrations();
-  logger.log(`${applied.length} migration(s) applied`);
+  logger.log(await applyMigrations(dataSource, connectMigration(env)));
   return decision;
 }

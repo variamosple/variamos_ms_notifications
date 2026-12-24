@@ -42,3 +42,19 @@ export function databaseOptions(config: EnvConfig): PostgresOptions {
     ssl: config.DATABASE_SSL,
   };
 }
+
+/**
+ * The connection of the migrations: the same database, signed in as the
+ * migration account; null when none is set. One connection is enough: the
+ * migrations run one after the other.
+ */
+export function migrationOptions(config: EnvConfig): PostgresOptions | null {
+  const username = config.DATABASE_MIGRATION_USERNAME;
+  if (!username) return null;
+  return {
+    ...databaseOptions(config),
+    username,
+    password: config.DATABASE_MIGRATION_PASSWORD,
+    poolSize: 1,
+  };
+}
