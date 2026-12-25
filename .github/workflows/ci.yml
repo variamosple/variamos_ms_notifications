@@ -169,4 +169,4 @@ jobs:
         path: ./
         # The image of the same release, not "latest": change it with the
         # SHA above when Dependabot updates the action
-        version: 3.100.1
+        version: 3.100.2
