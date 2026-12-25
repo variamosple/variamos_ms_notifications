@@ -120,6 +120,53 @@ describe("validateEnv", () => {
     expect(validateEnv().DATABASE_SCHEMA).toBe(expected);
   });
 
+  describe("migration account", () => {
+    const NAMES = [
+      "DATABASE_MIGRATION_USERNAME",
+      "DATABASE_MIGRATION_PASSWORD",
+    ] as const;
+
+    it("is read when both variables are set", () => {
+      stubEnv({
+        ...SERVER_ENV,
+        DATABASE_MIGRATION_USERNAME: "migrator",
+        DATABASE_MIGRATION_PASSWORD: "migration-password",
+      });
+
+      expect(validateEnv()).toMatchObject({
+        DATABASE_USERNAME: "notifications",
+        DATABASE_MIGRATION_USERNAME: "migrator",
+        DATABASE_MIGRATION_PASSWORD: "migration-password",
+      });
+    });
+
+    it.each([undefined, "", "  "])("is optional: both set to %j", (value) => {
+      stubEnv({
+        ...SERVER_ENV,
+        DATABASE_MIGRATION_USERNAME: value,
+        DATABASE_MIGRATION_PASSWORD: value,
+      });
+
+      const config = validateEnv();
+      for (const name of NAMES) expect(config[name]).toBeUndefined();
+    });
+
+    it.each([
+      [NAMES[0], NAMES[1]],
+      [NAMES[1], NAMES[0]],
+    ])(
+      "stops the service on %s without %s, never showing it",
+      (set, absent) => {
+        stubEnv({ ...SERVER_ENV, [set]: "half-set-value", [absent]: "" });
+
+        const message = stopMessage();
+        expect(message).toContain(`set ${NAMES.join(" and ")} together`);
+        expect(message).toContain(`at ${absent}`);
+        expect(message).not.toContain("half-set-value");
+      },
+    );
+  });
+
   describe("short internal token", () => {
     const shortToken = "a".repeat(INTERNAL_TOKEN_MIN_LENGTH - 1);
     const warnings = () =>

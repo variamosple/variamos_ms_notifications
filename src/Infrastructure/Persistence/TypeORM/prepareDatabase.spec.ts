@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { prepareDatabase } from "./prepareDatabase.js";
+import { migrationConnection, prepareDatabase } from "./prepareDatabase.js";
 
 const fakeDatabase = (environment: string | null) => ({
   query: vi.fn(() => Promise.resolve([{ value: environment }])),
@@ -184,5 +184,73 @@ describe("prepareDatabase", () => {
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining("ALLOW_AUTOMATIC_WRITES_ON_REMOTE_DATABASE"),
     );
+  });
+});
+
+describe("prepareDatabase with a migration account", () => {
+  const local = { NODE_ENV: "development", DATABASE_HOST: "localhost" };
+  const fakeMigration = () => ({
+    initialize: vi.fn(() => Promise.resolve()),
+    runMigrations: vi.fn(() => Promise.resolve([{ name: "m1" }])),
+    destroy: vi.fn(() => Promise.resolve()),
+  });
+
+  it("migrates on its connection, then closes it, never on the one of the service", async () => {
+    const database = fakeDatabase(null);
+    const migration = fakeMigration();
+    const log = logger();
+
+    await prepareDatabase(
+      database as never,
+      local,
+      log,
+      () => migration as never,
+    );
+
+    expect(database.runMigrations).not.toHaveBeenCalled();
+    expect(migration.runMigrations).toHaveBeenCalledOnce();
+    expect(migration.destroy).toHaveBeenCalledOnce();
+    expect(log.log).toHaveBeenCalledWith(
+      "1 migration(s) applied by the migration account",
+    );
+  });
+
+  it("closes the connection and does not start when a migration fails", async () => {
+    const migration = fakeMigration();
+    migration.runMigrations.mockRejectedValue(new Error("refused"));
+
+    await expect(
+      prepareDatabase(
+        fakeDatabase(null) as never,
+        local,
+        logger(),
+        () => migration as never,
+      ),
+    ).rejects.toThrow("refused");
+    expect(migration.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("opens no connection on a database it may not write to", async () => {
+    const connect = vi.fn();
+
+    await prepareDatabase(
+      fakeDatabase(null) as never,
+      { NODE_ENV: "development", DATABASE_HOST: "db.example.org" },
+      logger(),
+      connect,
+    );
+
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it("makes the connection from the two variables only", () => {
+    expect(migrationConnection(local)).toBeNull();
+    expect(
+      migrationConnection({
+        ...local,
+        DATABASE_MIGRATION_USERNAME: "migrator",
+        DATABASE_MIGRATION_PASSWORD: "migration-password",
+      }),
+    ).toMatchObject({ options: { username: "migrator" } });
   });
 });

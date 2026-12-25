@@ -31,6 +31,16 @@ export const REFUSE_WEAK_INTERNAL_TOKEN = false;
 const emptyAsAbsent = (value: unknown): unknown =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
 
+/**
+ * The account that applies the migrations, member of the owner of the
+ * tables: both or neither. Without it, the migrations run on the account of
+ * the service, as before (EV-69).
+ */
+const MIGRATION_ACCOUNT = [
+  "DATABASE_MIGRATION_USERNAME",
+  "DATABASE_MIGRATION_PASSWORD",
+] as const;
+
 // A TCP port, or the default: no 0, no decimal, nothing out of range. The
 // message names the rule, never the value.
 const port = (fallback: number) => {
@@ -56,6 +66,14 @@ const envSchema = z
     DATABASE_USERNAME: z.string().optional(),
     DATABASE_PASSWORD: z.string().optional(),
     DATABASE_NAME: z.string().optional(),
+    DATABASE_MIGRATION_USERNAME: z.preprocess(
+      emptyAsAbsent,
+      z.string().optional(),
+    ),
+    DATABASE_MIGRATION_PASSWORD: z.preprocess(
+      emptyAsAbsent,
+      z.string().optional(),
+    ),
     // The schema of this service alone (EV-142 P1, ADR-0090): created by
     // the infrastructure, never by the service
     DATABASE_SCHEMA: z.preprocess(
@@ -70,6 +88,16 @@ const envSchema = z
       .transform((val) => val === "true"),
   })
   .superRefine((env, ctx) => {
+    // One without the other: the migrations would silently run on the
+    // account of the service, which may no longer change the structure
+    const absent = MIGRATION_ACCOUNT.filter((name) => !env[name]);
+    if (absent.length === 1) {
+      ctx.addIssue({
+        code: "custom",
+        path: [...absent],
+        message: `set ${MIGRATION_ACCOUNT.join(" and ")} together`,
+      });
+    }
     if (env.NODE_ENV !== "production") return;
     for (const name of REQUIRED_IN_PRODUCTION) {
       if (!env[name]?.trim()) {
