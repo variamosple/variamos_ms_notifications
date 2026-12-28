@@ -22,6 +22,11 @@ import {
   TrashIndexes1796947200000,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/1796947200000-TrashIndexes.js";
 import {
+  DELETED_AT_CONSTANT_INDEX,
+  DropConstantIndexes1798416000000,
+  IS_READ_CONSTANT_INDEX,
+} from "../src/Infrastructure/Persistence/TypeORM/Migrations/1798416000000-DropConstantIndexes.js";
+import {
   NOTIFICATIONS_MIGRATIONS,
   NOTIFICATIONS_MIGRATIONS_TABLE,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
@@ -178,6 +183,7 @@ describe("Schema migrations (Integration)", () => {
       "NotificationEventId1794268800000",
       "NotificationTemplates1794268800001",
       "TrashIndexes1796947200000",
+      "DropConstantIndexes1798416000000",
     ]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(await tablesOf(dataSource, "created")).toEqual([
@@ -220,17 +226,23 @@ describe("Schema migrations (Integration)", () => {
     );
 
     // The same tables and rows; only the inbox index, the send key column
-    // and its index, and the indexes of the trash are new
+    // and its index, and the indexes of the trash are new, and the two
+    // constant partial indexes are dropped
     const added = [
       INBOX_INDEX,
       EVENT_RECIPIENT_INDEX,
       PURGE_INDEX,
       TRASH_INDEX,
     ];
+    const dropped = [IS_READ_CONSTANT_INDEX, DELETED_AT_CONSTANT_INDEX];
     const structureAfter = await structureOf(dataSource, "legacy");
-    expect(
-      structureAfter.indexes.map((i: { indexname: string }) => i.indexname),
-    ).toEqual(expect.arrayContaining(added));
+    const afterIndexNames = structureAfter.indexes.map(
+      (i: { indexname: string }) => i.indexname,
+    );
+    expect(afterIndexNames).toEqual(expect.arrayContaining(added));
+    for (const removed of dropped) {
+      expect(afterIndexNames).not.toContain(removed);
+    }
     expect(
       structureAfter.columns.filter(
         (c: { column_name: string }) => c.column_name === "event_id",
@@ -251,7 +263,12 @@ describe("Schema migrations (Integration)", () => {
       indexes: structureAfter.indexes.filter(
         (i: { indexname: string }) => !added.includes(i.indexname),
       ),
-    }).toEqual(structureBefore);
+    }).toEqual({
+      ...structureBefore,
+      indexes: structureBefore.indexes.filter(
+        (i: { indexname: string }) => !dropped.includes(i.indexname),
+      ),
+    });
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(
       await dataSource.query(
@@ -294,27 +311,31 @@ describe("Schema migrations (Integration)", () => {
     const dataSource = await connect("p1");
     expect((await dataSource.runMigrations()).map((m) => m.name)).toEqual([
       "TrashIndexes1796947200000",
+      "DropConstantIndexes1798416000000",
     ]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(await structureOf(dataSource, "p1")).toEqual(
       await structureOf(reference, "p1_reference"),
     );
 
-    // Replayed, the migration changes nothing and does not fail
+    // Replayed, the migrations change nothing and do not fail
     const runner = dataSource.createQueryRunner();
     await new TrashIndexes1796947200000().up(runner);
+    await new DropConstantIndexes1798416000000().up(runner);
     await runner.release();
     expect(await structureOf(dataSource, "p1")).toEqual(
       await structureOf(reference, "p1_reference"),
     );
   });
 
-  it("on the schema of production today, has no migration left and the structure of a new database", async () => {
+  it("on the 2026-12-13 production schema, drops only the constant indexes and matches a new database", async () => {
     await (await loadProduction("today", productionSchemaToday)).destroy();
     const reference = await newDatabase("today_reference");
 
     const dataSource = await connect("today");
-    expect(await dataSource.runMigrations()).toEqual([]);
+    expect((await dataSource.runMigrations()).map((m) => m.name)).toEqual([
+      "DropConstantIndexes1798416000000",
+    ]);
     expect(await pendingSchemaChanges(dataSource)).toEqual([]);
     expect(await structureOf(dataSource, "today")).toEqual(
       await structureOf(reference, "today_reference"),
@@ -359,6 +380,12 @@ describe("Schema migrations (Integration)", () => {
     expect(await indexes(EVENT_RECIPIENT_INDEX)).toHaveLength(1);
     expect(await indexes(PURGE_INDEX)).toHaveLength(1);
     expect(await indexes(TRASH_INDEX)).toHaveLength(1);
+    expect(await indexes(IS_READ_CONSTANT_INDEX)).toEqual([]);
+    expect(await indexes(DELETED_AT_CONSTANT_INDEX)).toEqual([]);
+
+    await dataSource.undoLastMigration();
+    expect(await indexes(IS_READ_CONSTANT_INDEX)).toHaveLength(1);
+    expect(await indexes(DELETED_AT_CONSTANT_INDEX)).toHaveLength(1);
 
     await dataSource.undoLastMigration();
     expect(await indexes(PURGE_INDEX)).toEqual([]);
@@ -379,6 +406,21 @@ describe("Schema migrations (Integration)", () => {
       "The baseline migration cannot be reverted.",
     );
     expect(await tablesOf(dataSource, "reverted")).toContain("notifications");
+  });
+
+  it("rejects unsafe SQL identifiers in qualifiedName", () => {
+    const fakeRunner = (schema: string) =>
+      ({ connection: { driver: { schema } } }) as unknown as QueryRunner;
+
+    expect(
+      qualifiedName(fakeRunner("variamos_notifications"), "notifications"),
+    ).toBe('"variamos_notifications"."notifications"');
+    expect(() =>
+      qualifiedName(fakeRunner('public"; DROP TABLE x;--'), "notifications"),
+    ).toThrow("Invalid SQL schema identifier");
+    expect(() =>
+      qualifiedName(fakeRunner("public"), 'notifications";--'),
+    ).toThrow("Invalid SQL object identifier");
   });
 
   // EV-142 P1: the tables leave the shared schema by ALTER TABLE ... SET
