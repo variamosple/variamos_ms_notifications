@@ -411,6 +411,75 @@ describe("socket gone during the check of its token", () => {
       expect.stringContaining("User connected"),
     );
   });
+
+  it("keeps no timer or quota when the client disconnects during join()", async () => {
+    const quota = new SocketQuota();
+    const gateway = rootGateway(quota);
+    let finishJoin: () => void = () => {};
+    const joining = new Promise<void>((resolve) => {
+      finishJoin = resolve;
+    });
+    const client = nextSocket();
+    client.join.mockImplementationOnce(() => joining);
+
+    const connecting = gateway.handleConnection(client);
+    await vi.waitFor(() => expect(client.join).toHaveBeenCalledOnce());
+    (client as { disconnected: boolean }).disconnected = true;
+    gateway.handleDisconnect(client);
+    finishJoin();
+    await connecting;
+
+    expect(vi.getTimerCount()).toBe(0);
+    for (let i = 0; i < SOCKET_LIMITS.perUser; i++) {
+      expect(quota.join("user-from-token")).toBe(true);
+    }
+    for (let i = 0; i < SOCKET_LIMITS.perAddress; i++) {
+      expect(quota.openFrom("203.0.113.10")).toBe(true);
+    }
+    expect(Logger.prototype.log).not.toHaveBeenCalledWith(
+      expect.stringContaining("User connected"),
+    );
+  });
+
+  it("catches transient errors during handleConnection, disconnects the client, and releases quotas", async () => {
+    const errorLog = vi
+      .spyOn(Logger.prototype, "error")
+      .mockImplementation(() => {});
+    const quota = new SocketQuota();
+    const gateway = rootGateway(quota);
+    const client = nextSocket();
+    client.join.mockRejectedValueOnce(new Error("adapter failure"));
+
+    await expect(gateway.handleConnection(client)).resolves.toBeUndefined();
+
+    expect(client.disconnect).toHaveBeenCalledWith(true);
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining("adapter failure"),
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    for (let i = 0; i < SOCKET_LIMITS.perUser; i++) {
+      expect(quota.join("user-from-token")).toBe(true);
+    }
+    for (let i = 0; i < SOCKET_LIMITS.perAddress; i++) {
+      expect(quota.openFrom("203.0.113.10")).toBe(true);
+    }
+  });
+
+  it("handles non-Error rejections during handleConnection without throwing", async () => {
+    const errorLog = vi
+      .spyOn(Logger.prototype, "error")
+      .mockImplementation(() => {});
+    const gateway = rootGateway();
+    const client = nextSocket();
+    vi.mocked(verifier.verifyAccess).mockRejectedValueOnce("transient");
+
+    await expect(gateway.handleConnection(client)).resolves.toBeUndefined();
+
+    expect(client.disconnect).toHaveBeenCalledWith(true);
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining("unexpected error"),
+    );
+  });
 });
 
 describe.each([

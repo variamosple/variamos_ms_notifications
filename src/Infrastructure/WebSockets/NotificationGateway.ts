@@ -13,7 +13,7 @@ import {
   AccessTokenVerifier,
   type VerifiedAccess,
 } from "../Auth/AccessTokenVerifier.js";
-import { ALLOWED_ORIGINS } from "../Config/allowedOrigins.js";
+import { corsOrigin } from "../Config/allowedOrigins.js";
 import { clientAddress } from "./clientAddress.js";
 import { SocketQuota } from "./SocketQuota.js";
 
@@ -42,7 +42,7 @@ export const SOCKET_MAX_MESSAGE_BYTES = 16 * 1024;
 /** The options of both namespaces. */
 const GATEWAY_OPTIONS = {
   cors: {
-    origin: ALLOWED_ORIGINS,
+    origin: corsOrigin,
   },
   maxHttpBufferSize: SOCKET_MAX_MESSAGE_BYTES,
 };
@@ -88,44 +88,65 @@ abstract class UserRoomGateway
   }
 
   public async handleConnection(client: Socket): Promise<void> {
-    // Counted before the token is checked: sockets without a valid one are
-    // limited too, while they wait (NOT-06)
-    const address = clientAddress(client.handshake);
-    if (!this.quota.openFrom(address)) {
-      this.logger.warn(
-        `Rejected socket connection on ${this.label}: too many sockets from its address: ${client.id}`,
-      );
-      client.disconnect(true);
-      return;
-    }
-    this.addresses.set(client.id, address);
+    try {
+      // Counted before the token is checked: sockets without a valid one are
+      // limited too, while they wait
+      const address = clientAddress(client.handshake);
+      if (!this.quota.openFrom(address)) {
+        this.logger.warn(
+          `Rejected socket connection on ${this.label}: too many sockets from its address: ${client.id}`,
+        );
+        client.disconnect(true);
+        return;
+      }
+      this.addresses.set(client.id, address);
 
-    const access = await resolveRoom(client, this.verifier);
-    // Gone during the check: handleDisconnect has already run, and would
-    // not run again for what follows (NOT-10)
-    if (client.disconnected) return;
-    if (!access) {
-      this.logger.warn(
-        `Rejected socket connection on ${this.label} without a valid user: ${client.id}`,
-      );
-      client.disconnect(true);
-      return;
-    }
+      const access = await resolveRoom(client, this.verifier);
+      // Gone during the check: handleDisconnect has already run, and would
+      // not run again for what follows
+      if (client.disconnected) {
+        this.releaseConnection(client.id);
+        return;
+      }
+      if (!access) {
+        this.logger.warn(
+          `Rejected socket connection on ${this.label} without a valid user: ${client.id}`,
+        );
+        client.disconnect(true);
+        return;
+      }
 
-    const { userId, expiresAt } = access;
-    if (!this.quota.join(userId)) {
-      this.logger.warn(
-        `Rejected socket connection on ${this.label}: too many sockets for userId=${userId}, socketId=${client.id}`,
+      const { userId, expiresAt } = access;
+      if (!this.quota.join(userId)) {
+        this.logger.warn(
+          `Rejected socket connection on ${this.label}: too many sockets for userId=${userId}, socketId=${client.id}`,
+        );
+        client.disconnect(true);
+        return;
+      }
+      this.users.set(client.id, userId);
+      await client.join(userId);
+      // Gone while joining the room: skip timer setup and release any
+      // remaining tracking so no ghost socket or timer leaks.
+      if (client.disconnected) {
+        this.releaseConnection(client.id);
+        return;
+      }
+      this.closeAtExpiry(client, expiresAt);
+      this.logger.log(
+        `[${this.label}] User connected: userId=${userId}, socketId=${client.id}`,
       );
-      client.disconnect(true);
-      return;
+    } catch (error) {
+      const reason =
+        error instanceof Error ? error.message : "unexpected error";
+      this.logger.error(
+        `[${this.label}] Error during socket connection socketId=${client.id}: ${reason}`,
+      );
+      this.releaseConnection(client.id);
+      if (!client.disconnected) {
+        client.disconnect(true);
+      }
     }
-    this.users.set(client.id, userId);
-    await client.join(userId);
-    this.closeAtExpiry(client, expiresAt);
-    this.logger.log(
-      `[${this.label}] User connected: userId=${userId}, socketId=${client.id}`,
-    );
   }
 
   /**
@@ -151,18 +172,25 @@ abstract class UserRoomGateway
     this.expiries.set(client.id, timer);
   }
 
-  public handleDisconnect(client: Socket): void {
-    clearTimeout(this.expiries.get(client.id));
-    this.expiries.delete(client.id);
-    const address = this.addresses.get(client.id);
+  private releaseConnection(socketId: string): string | undefined {
+    clearTimeout(this.expiries.get(socketId));
+    this.expiries.delete(socketId);
+    const address = this.addresses.get(socketId);
     if (address !== undefined) {
-      this.addresses.delete(client.id);
+      this.addresses.delete(socketId);
       this.quota.closeFrom(address);
     }
-    const userId = this.users.get(client.id);
-    this.users.delete(client.id);
+    const userId = this.users.get(socketId);
+    this.users.delete(socketId);
     if (userId) {
       this.quota.leave(userId);
+    }
+    return userId;
+  }
+
+  public handleDisconnect(client: Socket): void {
+    const userId = this.releaseConnection(client.id);
+    if (userId) {
       this.logger.log(
         `[${this.label}] User disconnected: userId=${userId}, socketId=${client.id}`,
       );

@@ -156,6 +156,20 @@ describe("AccessTokenVerifier", () => {
     ).resolves.toEqual({ userId: "user-42" });
   });
 
+  it("accepts a token within clock tolerance after expiry or slight future issue time", async () => {
+    const verifier = new AccessTokenVerifier();
+
+    await expect(
+      verifier.verify(await signSigned({ claims: { exp: now() - 15 } })),
+    ).resolves.toEqual({ userId: "user-42" });
+    await expect(
+      verifier.verify(await signSigned({ claims: { iat: now() + 15 } })),
+    ).resolves.toEqual({ userId: "user-42" });
+    await expect(
+      verifier.verify(await signSigned({ claims: { iat: now() - 15 * 60 } })),
+    ).resolves.toEqual({ userId: "user-42" });
+  });
+
   it("gives the moment the token expires (ADM-N19)", async () => {
     await expect(
       new AccessTokenVerifier().verifyAccess(await signSigned()),
@@ -229,6 +243,21 @@ describe("AccessTokenVerifier", () => {
     ["no time of issue", () => signSigned({ claims: { iat: undefined } })],
     ["no expiry", () => signSigned({ claims: { exp: undefined } })],
     ["an expired token", () => signSigned({ claims: { exp: now() - 60 } })],
+    [
+      "a token expired beyond clock tolerance",
+      () => signSigned({ claims: { exp: now() - 35 } }),
+    ],
+    [
+      "a token older than the maximum token age even with a future expiry",
+      () =>
+        signSigned({
+          claims: { iat: now() - 16 * 60 - 31, exp: 2_000_000_000 },
+        }),
+    ],
+    [
+      "a token issued beyond future clock tolerance",
+      () => signSigned({ claims: { iat: now() + 60 } }),
+    ],
     [
       "the former HS256 form, signed with the key derived from the internal token",
       () => formerForm(derivedKey(INTERNAL_TOKEN)),
@@ -339,6 +368,40 @@ describe("AccessTokenVerifier", () => {
         );
       },
     );
+
+    it.each([
+      [
+        "the variable is not set",
+        () => vi.stubEnv(PUBLIC_KEY_PATH_VARIABLE, undefined),
+      ],
+      [
+        "the file is missing",
+        () =>
+          vi.stubEnv(PUBLIC_KEY_PATH_VARIABLE, path.join(folder, "missing")),
+      ],
+      [
+        "the file holds the private key",
+        () => useKeyFile(pem(sessionKeys.privateKey, "pkcs8")),
+      ],
+      ["the key is not RSA", () => useKeyFile(pem(ecKeys.publicKey, "spki"))],
+    ])("refuses to start in production when %s", (_label, breakKey) => {
+      vi.stubEnv("NODE_ENV", "production");
+      breakKey();
+      const error = vi
+        .spyOn(Logger.prototype, "error")
+        .mockImplementation(() => {});
+
+      expect(() => new AccessTokenVerifier().onModuleInit()).toThrow(
+        "Cannot start in production without a usable admin public key",
+      );
+      expect(error).toHaveBeenCalledOnce();
+    });
+
+    it("starts in production when the public key is valid", () => {
+      vi.stubEnv("NODE_ENV", "production");
+
+      expect(() => new AccessTokenVerifier().onModuleInit()).not.toThrow();
+    });
   });
 
   it("reads the key once: a key changed later counts after a restart", async () => {

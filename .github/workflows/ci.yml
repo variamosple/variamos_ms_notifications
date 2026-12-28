@@ -97,6 +97,18 @@ jobs:
     # and run on a complete one (EV-45, ADR-0153). Placeholder values only.
     - name: Run the container smoke test
       run: |
+        key_dir=$(mktemp -d)
+        trap 'rm -rf "$key_dir"' EXIT
+        chmod 755 "$key_dir"
+        node -e '
+          const { generateKeyPairSync } = require("node:crypto");
+          const { writeFileSync } = require("node:fs");
+          const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+          writeFileSync(process.argv[1], publicKey.export({ type: "spki", format: "pem" }));
+        ' "$key_dir/jwt.pub"
+        chmod 644 "$key_dir/jwt.pub"
+        key_mount=(-v "$key_dir/jwt.pub:/mnt/ci/jwt.pub:ro")
+
         # Without its secrets, in production
         code=0; timeout 60 docker run --rm -e NODE_ENV=production image-to-check || code=$?
         if [ "$code" -ne 1 ]; then
@@ -105,7 +117,17 @@ jobs:
         fi
         placeholders=(-e NODE_ENV=production -e DATABASE_HOST=db
           -e DATABASE_USERNAME=ci -e DATABASE_PASSWORD=ci -e DATABASE_NAME=ci
-          -e NOTIFICATION_INTERNAL_TOKEN=ci-placeholder-token-of-32-characters)
+          -e NOTIFICATION_INTERNAL_TOKEN=ci-placeholder-token-of-32-characters
+          -e VARIAMOS_PUBLIC_KEY_PATH=/mnt/ci/jwt.pub)
+        # Without the public key path in production
+        code=0; timeout 60 docker run --rm -e NODE_ENV=production -e DATABASE_HOST=db \
+          -e DATABASE_USERNAME=ci -e DATABASE_PASSWORD=ci -e DATABASE_NAME=ci \
+          -e NOTIFICATION_INTERNAL_TOKEN=ci-placeholder-token-of-32-characters \
+          image-to-check || code=$?
+        if [ "$code" -ne 1 ]; then
+          echo "Error: without VARIAMOS_PUBLIC_KEY_PATH, the container must stop with code 1 (got $code)"
+          exit 1
+        fi
         # With a port out of range
         code=0; timeout 60 docker run --rm "${placeholders[@]}" -e DATABASE_PORT=70000 image-to-check || code=$?
         if [ "$code" -ne 1 ]; then
@@ -113,7 +135,7 @@ jobs:
           exit 1
         fi
         # With placeholder values, it must keep running (it waits for the database)
-        docker run -d --name test-app "${placeholders[@]}" image-to-check
+        docker run -d --name test-app "${key_mount[@]}" "${placeholders[@]}" image-to-check
         sleep 5
         if [ "$(docker inspect -f '{{.State.Running}}' test-app)" != "true" ]; then
           echo "Error: the container stopped on a complete configuration"
@@ -134,8 +156,16 @@ jobs:
         done
         db_env=(-e NODE_ENV=production -e DATABASE_HOST=test-db
           -e DATABASE_USERNAME=postgres -e DATABASE_PASSWORD=ci -e DATABASE_NAME=postgres
-          -e NOTIFICATION_INTERNAL_TOKEN=ci-placeholder-token-of-32-characters)
-        code=0; log=$(timeout 60 docker run --rm --network smoke "${db_env[@]}" image-to-check 2>&1) || code=$?
+          -e NOTIFICATION_INTERNAL_TOKEN=ci-placeholder-token-of-32-characters
+          -e VARIAMOS_PUBLIC_KEY_PATH=/mnt/ci/jwt.pub)
+        # With an unreadable public key file on a reachable database, stop with code 1
+        code=0; timeout 60 docker run --rm --network smoke "${db_env[@]}" \
+          -e VARIAMOS_PUBLIC_KEY_PATH=/mnt/ci/missing.pub image-to-check || code=$?
+        if [ "$code" -ne 1 ]; then
+          echo "Error: with a missing public key file, the container must stop with code 1 (got $code)"
+          exit 1
+        fi
+        code=0; log=$(timeout 60 docker run --rm --network smoke "${key_mount[@]}" "${db_env[@]}" image-to-check 2>&1) || code=$?
         if [ "$code" -ne 1 ] || ! grep -q "the database does not say what it is" <<< "$log"; then
           echo "Error: without variamos.environment, the container must stop with code 1 and say why (got $code)"
           echo "$log"
@@ -144,7 +174,7 @@ jobs:
         docker exec test-db psql -U postgres -v ON_ERROR_STOP=1 \
           -c "ALTER DATABASE postgres SET variamos.environment = 'test'" \
           -c 'CREATE SCHEMA variamos_notifications'
-        docker run -d --name test-app --network smoke -p 127.0.0.1:3005:3005 "${db_env[@]}" image-to-check
+        docker run -d --name test-app --network smoke "${key_mount[@]}" -p 127.0.0.1:3005:3005 "${db_env[@]}" image-to-check
         health=""
         for _ in $(seq 30); do
           health=$(curl -fsS http://127.0.0.1:3005/health 2>/dev/null) && break

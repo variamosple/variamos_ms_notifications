@@ -1,7 +1,7 @@
 import { Controller, Get, type INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HTTP_CORS_OPTIONS, isAllowedOrigin } from "./allowedOrigins.js";
 
 describe("isAllowedOrigin", () => {
@@ -10,8 +10,17 @@ describe("isAllowedOrigin", () => {
     "http://localhost:3000",
     "http://localhost",
     "http://127.0.0.1:5173",
-  ])("allows %s", (origin) => {
-    expect(isAllowedOrigin(origin)).toBe(true);
+  ])("allows %s outside production", (origin) => {
+    expect(isAllowedOrigin(origin, "development")).toBe(true);
+  });
+
+  it("allows only the platform origin in production", () => {
+    expect(isAllowedOrigin("https://app.variamos.com", "production")).toBe(
+      true,
+    );
+    expect(isAllowedOrigin("http://localhost:3000", "production")).toBe(false);
+    expect(isAllowedOrigin("http://localhost", "production")).toBe(false);
+    expect(isAllowedOrigin("http://127.0.0.1:5173", "production")).toBe(false);
   });
 
   it.each([
@@ -22,7 +31,8 @@ describe("isAllowedOrigin", () => {
     "https://localhost:3000",
     "null",
   ])("refuses %s", (origin) => {
-    expect(isAllowedOrigin(origin)).toBe(false);
+    expect(isAllowedOrigin(origin, "development")).toBe(false);
+    expect(isAllowedOrigin(origin, "production")).toBe(false);
   });
 });
 
@@ -59,6 +69,22 @@ describe("HTTP CORS options", () => {
       "https://app.variamos.com",
     );
     expect(response.headers["access-control-allow-credentials"]).toBe("true");
+  });
+
+  it("allows localhost outside production and refuses it in production", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const devResponse = await request(app.getHttpServer())
+      .get("/ping")
+      .set("Origin", "http://localhost:5173");
+    expect(devResponse.headers["access-control-allow-origin"]).toBe(
+      "http://localhost:5173",
+    );
+
+    vi.stubEnv("NODE_ENV", "production");
+    const prodResponse = await request(app.getHttpServer())
+      .get("/ping")
+      .set("Origin", "http://localhost:5173");
+    expect(prodResponse.headers["access-control-allow-origin"]).toBeUndefined();
   });
 
   it("does not allow another origin", async () => {

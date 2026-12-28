@@ -17,9 +17,8 @@ export class InboxIndex1793577600000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    const schema = queryRunner.connection.driver.schema ?? "public";
     await queryRunner.query(
-      `DROP INDEX IF EXISTS "${schema}"."${INBOX_INDEX}"`,
+      `DROP INDEX IF EXISTS ${qualifiedName(queryRunner, INBOX_INDEX)}`,
     );
   }
 }

@@ -22,9 +22,8 @@ export class NotificationEventId1794268800000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    const schema = queryRunner.connection.driver.schema ?? "public";
     await queryRunner.query(
-      `DROP INDEX IF EXISTS "${schema}"."${EVENT_RECIPIENT_INDEX}"`,
+      `DROP INDEX IF EXISTS ${qualifiedName(queryRunner, EVENT_RECIPIENT_INDEX)}`,
     );
     await queryRunner.query(
       `ALTER TABLE ${qualifiedName(queryRunner, "notifications")} DROP COLUMN IF EXISTS "event_id"`,

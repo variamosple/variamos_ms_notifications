@@ -4,6 +4,11 @@ import { Test } from "@nestjs/testing";
 import { ThrottlerModule } from "@nestjs/throttler";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GetInboxUseCase } from "../../UseCases/GetInboxUseCase.js";
+import { MarkAllAsReadUseCase } from "../../UseCases/MarkAllAsReadUseCase.js";
+import { MarkAsReadUseCase } from "../../UseCases/MarkAsReadUseCase.js";
+import { SendNotificationUseCase } from "../../UseCases/SendNotificationUseCase.js";
+import { NotificationController } from "../Controllers/NotificationController.js";
 import { AccessTokenVerifier } from "./AccessTokenVerifier.js";
 import {
   ADDRESS_RATE_LIMIT,
@@ -145,5 +150,46 @@ describe("rate limit guards", () => {
     expect(
       await statuses(ADDRESS_LIMIT + 1, "/limited/free", "token-a"),
     ).toEqual(new Array(ADDRESS_LIMIT + 1).fill(200));
+  });
+
+  it("still enforces the address limit on POST /notifications while skipping the user limit", async () => {
+    vi.stubEnv("NOTIFICATION_INTERNAL_TOKEN", "internal-secret");
+    const moduleRef = await Test.createTestingModule({
+      imports: [
+        ThrottlerModule.forRoot([
+          { ...ADDRESS_RATE_LIMIT, limit: ADDRESS_LIMIT },
+          { ...USER_RATE_LIMIT, limit: USER_LIMIT },
+        ]),
+      ],
+      controllers: [NotificationController],
+      providers: [
+        { provide: AccessTokenVerifier, useValue: verifier },
+        {
+          provide: SendNotificationUseCase,
+          useValue: { execute: vi.fn().mockResolvedValue([]) },
+        },
+        { provide: GetInboxUseCase, useValue: { execute: vi.fn() } },
+        { provide: MarkAsReadUseCase, useValue: { execute: vi.fn() } },
+        { provide: MarkAllAsReadUseCase, useValue: { execute: vi.fn() } },
+        { provide: APP_GUARD, useClass: AddressThrottlerGuard },
+        { provide: APP_GUARD, useClass: UserAccessGuard },
+        { provide: APP_GUARD, useClass: UserThrottlerGuard },
+      ],
+    }).compile();
+    const notifApp = moduleRef.createNestApplication();
+    await notifApp.init();
+    try {
+      const results: number[] = [];
+      for (let i = 0; i < ADDRESS_LIMIT + 1; i++) {
+        const res = await request(notifApp.getHttpServer())
+          .post("/notifications")
+          .set("x-internal-token", "wrong-token")
+          .send({});
+        results.push(res.status);
+      }
+      expect(results).toEqual([...new Array(ADDRESS_LIMIT).fill(401), 429]);
+    } finally {
+      await notifApp.close();
+    }
   });
 });
