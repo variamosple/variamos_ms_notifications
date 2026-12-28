@@ -9,8 +9,10 @@ import {
   NOTIFICATIONS_MIGRATIONS_TABLE,
 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
 import {
+  MIGRATION_LOCK_KEY,
   prepareDatabase,
   readDatabaseEnvironment,
+  withMigrationLock,
 } from "../src/Infrastructure/Persistence/TypeORM/prepareDatabase.js";
 import { CONTAINER_HOOK_TIMEOUT_MS, POSTGRES_IMAGE } from "./postgres-image.js";
 
@@ -140,5 +142,76 @@ describe("prepareDatabase on PostgreSQL", () => {
       await dataSource.destroy();
     }
     await expect(migrationCount(database)).resolves.toBe(0);
+  });
+
+  it("waits on the advisory lock without holding an idle transaction, and serializes concurrent starts", async () => {
+    const database = await createDatabase("locked_migrations", {
+      marked: false,
+    });
+    const first = await connect(database);
+    const second = await connect(database);
+    const blocker = await connect(database);
+    try {
+      const schema = "public";
+      const lockRunner = blocker.createQueryRunner();
+      await lockRunner.connect();
+      try {
+        const [{ taken }] = (await lockRunner.query(
+          "SELECT pg_try_advisory_lock($1, hashtext($2)) AS taken",
+          [MIGRATION_LOCK_KEY, schema],
+        )) as [{ taken: boolean }];
+        expect(taken).toBe(true);
+
+        const waitLog = logger();
+        const waiting = withMigrationLock(
+          first,
+          { schema, logger: waitLog, pollMs: 50 },
+          async () => {
+            const states = (await first.query(
+              `SELECT state FROM pg_stat_activity
+                WHERE datname = $1 AND state = 'idle in transaction'`,
+              [database],
+            )) as { state: string }[];
+            expect(states).toEqual([]);
+            return "acquired";
+          },
+        );
+
+        await vi.waitFor(() => {
+          expect(waitLog.log).toHaveBeenCalledWith(
+            "Another instance is migrating: waiting for it to finish",
+          );
+        });
+
+        await lockRunner.query("SELECT pg_advisory_unlock($1, hashtext($2))", [
+          MIGRATION_LOCK_KEY,
+          schema,
+        ]);
+        await expect(waiting).resolves.toBe("acquired");
+      } finally {
+        await lockRunner.release();
+      }
+
+      const logA = logger();
+      const logB = logger();
+      const env = { ...workstation, DATABASE_SCHEMA: schema };
+      await Promise.all([
+        prepareDatabase(first, env, logA),
+        prepareDatabase(second, env, logB),
+      ]);
+
+      const appliedLogs = [
+        ...logA.log.mock.calls.map(([msg]) => String(msg)),
+        ...logB.log.mock.calls.map(([msg]) => String(msg)),
+      ].filter((msg) => msg.includes("migration(s) applied"));
+      expect(appliedLogs.sort((a, b) => a.localeCompare(b))).toEqual([
+        "0 migration(s) applied",
+        `${NOTIFICATIONS_MIGRATIONS.length} migration(s) applied`,
+      ]);
+    } finally {
+      await blocker.destroy();
+      await second.destroy();
+      await first.destroy();
+    }
   });
 });

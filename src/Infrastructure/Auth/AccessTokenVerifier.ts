@@ -19,6 +19,10 @@ export const ACCESS_TOKEN_USE = "notifications";
 /** The file of the admin public key, as in the other services. */
 export const PUBLIC_KEY_PATH_VARIABLE = "VARIAMOS_PUBLIC_KEY_PATH";
 
+// Issued tokens live 15 minutes; bound accepted age and allow modest clock skew.
+const ACCESS_TOKEN_MAX_AGE = "16m";
+const ACCESS_TOKEN_CLOCK_TOLERANCE_SECONDS = 30;
+
 /** Token of an `Authorization: Bearer <token>` header, if any. */
 export function bearerToken(header: unknown): string | null {
   if (typeof header !== "string") return null;
@@ -52,9 +56,18 @@ export class AccessTokenVerifier implements OnModuleInit {
   // undefined: not read yet; null: refused, until the service restarts
   private publicKey: KeyObject | null | undefined;
 
-  /** The public key is read at start-up, so that the log says it at once. */
+  /**
+   * The public key is read at start-up, so that the log says it at once.
+   * In production, refuse to start without a usable key instead of serving
+   * /health UP while rejecting every user token with 401.
+   */
   public onModuleInit(): void {
-    this.signedFormKey();
+    const key = this.signedFormKey();
+    if (!key && process.env.NODE_ENV === "production") {
+      throw new Error(
+        "Cannot start in production without a usable admin public key",
+      );
+    }
   }
 
   /**
@@ -102,6 +115,8 @@ export class AccessTokenVerifier implements OnModuleInit {
         algorithms: ["RS256"],
         crit: { [ACCESS_TOKEN_USE_HEADER]: true },
         requiredClaims: ["exp", "iat", "sub"],
+        maxTokenAge: ACCESS_TOKEN_MAX_AGE,
+        clockTolerance: ACCESS_TOKEN_CLOCK_TOLERANCE_SECONDS,
       });
       const critical = protectedHeader.crit ?? [];
       return critical.includes(ACCESS_TOKEN_USE_HEADER) &&

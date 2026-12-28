@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { type EnvConfig, readEnv } from "../../Config/env.config.js";
-import { databaseOptions, migrationOptions } from "./databaseOptions.js";
+import {
+  databaseOptions,
+  MIGRATION_POOL_SIZE,
+  migrationOptions,
+  SERVICE_POOL_SIZE,
+} from "./databaseOptions.js";
 
 const config = (env: Record<string, string>): EnvConfig => readEnv(env);
 
@@ -25,10 +30,12 @@ describe("databaseOptions", () => {
       password: "test-password",
       database: "notifications",
       schema: "variamos_notifications",
+      poolSize: SERVICE_POOL_SIZE,
       synchronize: false,
       migrationsRun: false,
       ssl: false,
     });
+    expect(SERVICE_POOL_SIZE).toBe(6);
   });
 
   // No test credentials and no host written in the code (SEC-TR-15)
@@ -73,8 +80,9 @@ describe("migrationOptions", () => {
       ...databaseOptions(env),
       username: "migrator",
       password: "migration-password",
-      poolSize: 1,
+      poolSize: MIGRATION_POOL_SIZE,
     });
+    expect(MIGRATION_POOL_SIZE).toBe(2);
     expect(databaseOptions(env)).toMatchObject({
       username: "notifications",
       password: "test-password",

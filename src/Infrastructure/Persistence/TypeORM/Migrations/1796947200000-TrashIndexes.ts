@@ -22,12 +22,11 @@ export class TrashIndexes1796947200000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    const schema = queryRunner.connection.driver.schema ?? "public";
     await queryRunner.query(
-      `DROP INDEX IF EXISTS "${schema}"."${TRASH_INDEX}"`,
+      `DROP INDEX IF EXISTS ${qualifiedName(queryRunner, TRASH_INDEX)}`,
     );
     await queryRunner.query(
-      `DROP INDEX IF EXISTS "${schema}"."${PURGE_INDEX}"`,
+      `DROP INDEX IF EXISTS ${qualifiedName(queryRunner, PURGE_INDEX)}`,
     );
   }
 }

@@ -6,7 +6,11 @@ import { DataSource } from "typeorm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readEnv } from "../src/Infrastructure/Config/env.config.js";
 import { databaseOptions } from "../src/Infrastructure/Persistence/TypeORM/databaseOptions.js";
-import { NOTIFICATIONS_MIGRATIONS } from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
+import { DropConstantIndexes1798416000000 } from "../src/Infrastructure/Persistence/TypeORM/Migrations/1798416000000-DropConstantIndexes.js";
+import {
+  NOTIFICATIONS_MIGRATIONS,
+  NOTIFICATIONS_MIGRATIONS_TABLE,
+} from "../src/Infrastructure/Persistence/TypeORM/Migrations/index.js";
 import { prepareDatabase } from "../src/Infrastructure/Persistence/TypeORM/prepareDatabase.js";
 import { CONTAINER_HOOK_TIMEOUT_MS, POSTGRES_IMAGE } from "./postgres-image.js";
 
@@ -147,6 +151,50 @@ describe("The migration account on PostgreSQL", () => {
       await expect(prepareDatabase(service, env, logger())).rejects.toThrow(
         "password authentication failed",
       );
+    });
+  });
+
+  it("drops the constant indexes incrementally through the migration account on an existing schema", async () => {
+    const env = {
+      ...(await createAccounts("upgrade")),
+      DATABASE_MIGRATION_USERNAME: "upgrade_migrator",
+      DATABASE_MIGRATION_PASSWORD: PASSWORD,
+    };
+
+    const previousMigrations = NOTIFICATIONS_MIGRATIONS.filter(
+      (migration) => migration !== DropConstantIndexes1798416000000,
+    );
+    const seed = await new DataSource({
+      type: "postgres",
+      host: container.getHost(),
+      port: container.getPort(),
+      username: "upgrade_migrator",
+      password: PASSWORD,
+      database: container.getDatabase(),
+      schema: "upgrade",
+      migrations: previousMigrations,
+      migrationsTableName: NOTIFICATIONS_MIGRATIONS_TABLE,
+    }).initialize();
+    try {
+      await seed.runMigrations();
+    } finally {
+      await seed.destroy();
+    }
+
+    await withService(env, async (service) => {
+      const log = logger();
+      await prepareDatabase(service, env, log);
+
+      expect(log.log).toHaveBeenLastCalledWith(
+        "1 migration(s) applied by the migration account",
+      );
+      const indexes = (await setup.query(
+        `SELECT indexname FROM pg_indexes
+          WHERE schemaname = 'upgrade' AND tablename = 'notifications'`,
+      )) as { indexname: string }[];
+      const names = indexes.map((row) => row.indexname);
+      expect(names).not.toContain("idx_notifications_is_read");
+      expect(names).not.toContain("idx_notifications_deleted_at");
     });
   });
 });

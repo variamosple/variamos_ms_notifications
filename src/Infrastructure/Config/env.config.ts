@@ -8,7 +8,11 @@ export const REQUIRED_IN_PRODUCTION = [
   "DATABASE_USERNAME",
   "DATABASE_PASSWORD",
   "DATABASE_NAME",
+  "VARIAMOS_PUBLIC_KEY_PATH",
 ] as const;
+
+/** Strict unquoted PostgreSQL identifier pattern (up to 63 characters). */
+export const SAFE_SQL_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 
 /**
  * Shortest internal token that will be accepted once the module secrets are
@@ -78,7 +82,17 @@ const envSchema = z
     // the infrastructure, never by the service
     DATABASE_SCHEMA: z.preprocess(
       emptyAsAbsent,
-      z.string().default("variamos_notifications"),
+      z
+        .string()
+        .regex(SAFE_SQL_IDENTIFIER, {
+          error:
+            "must be a valid SQL identifier (letters, digits and underscores, starting with a letter or underscore, at most 63 characters)",
+        })
+        .default("variamos_notifications"),
+    ),
+    VARIAMOS_PUBLIC_KEY_PATH: z.preprocess(
+      emptyAsAbsent,
+      z.string().optional(),
     ),
     // The default comes before the transform: zod 4 returns a default as is,
     // without running the transforms that follow it.

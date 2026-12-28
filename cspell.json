@@ -47,7 +47,10 @@
     "mktemp",
     "trixie",
     "isready",
-    "psql"
+    "psql",
+    "hashtext",
+    "datname",
+    "spki"
   ],
   "ignorePaths": [
     "node_modules/**",

@@ -12,10 +12,6 @@ import { JsonValue } from "../../../../Domain/Entities/JsonValue.js";
 // nothing to change (test/migrations.integration.spec.ts)
 @Index("idx_notifications_recipient", ["recipientId"])
 @Index("idx_notifications_template_key", ["templateKey"])
-@Index("idx_notifications_is_read", ["isRead"], { where: "(is_read = false)" })
-@Index("idx_notifications_deleted_at", ["deletedAt"], {
-  where: "(deleted_at IS NULL)",
-})
 // The inbox, newest first (migration InboxIndex1793577600000, EV-101)
 @Index("idx_notifications_inbox", ["recipientId", "createdAt"], {
   where: "(deleted_at IS NULL)",

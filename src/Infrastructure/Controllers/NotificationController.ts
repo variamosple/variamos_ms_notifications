@@ -13,13 +13,14 @@ import {
   UseGuards,
   UsePipes,
 } from "@nestjs/common";
+import { SkipThrottle } from "@nestjs/throttler";
 import type { Principal } from "../../Domain/Entities/Principal.js";
 import { GetInboxUseCase } from "../../UseCases/GetInboxUseCase.js";
 import { MarkAllAsReadUseCase } from "../../UseCases/MarkAllAsReadUseCase.js";
 import { MarkAsReadUseCase } from "../../UseCases/MarkAsReadUseCase.js";
 import { SendNotificationUseCase } from "../../UseCases/SendNotificationUseCase.js";
 import { CurrentPrincipal } from "../Auth/CurrentPrincipal.js";
-import { SkipRateLimits } from "../Auth/RateLimitGuards.js";
+import { USER_RATE_LIMIT } from "../Auth/RateLimitGuards.js";
 import { SkipUserAccessCheck } from "../Auth/SkipUserAccessCheck.js";
 import { type InboxQuery, InboxQuerySchema } from "../DTOs/QueryDtos.js";
 import { toNotificationResponse, toSendResponse } from "../DTOs/Responses.js";
@@ -43,7 +44,7 @@ export class NotificationController {
 
   @Post()
   @SkipUserAccessCheck()
-  @SkipRateLimits()
+  @SkipThrottle({ [USER_RATE_LIMIT.name]: true })
   @UseGuards(NotificationInternalGuard)
   @UsePipes(new ZodValidationPipe(SendNotificationSchema))
   @HttpCode(HttpStatus.CREATED)

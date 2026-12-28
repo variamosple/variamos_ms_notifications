@@ -20,6 +20,7 @@ const SERVER_ENV = {
   DATABASE_NAME: "notifications",
   DATABASE_SCHEMA: "variamos_notifications",
   DATABASE_SSL: "true",
+  VARIAMOS_PUBLIC_KEY_PATH: "/mnt/app-config/jwtRS256.key.pub",
 };
 
 const stubEnv = (env: Record<string, string | undefined>) => {
@@ -114,11 +115,30 @@ describe("validateEnv", () => {
     [undefined, "variamos_notifications"],
     ["", "variamos_notifications"],
     ["other", "other"],
+    ["_custom_schema_2", "_custom_schema_2"],
   ])("reads DATABASE_SCHEMA=%j as %s", (value, expected) => {
     stubEnv({ ...SERVER_ENV, DATABASE_SCHEMA: value });
 
     expect(validateEnv().DATABASE_SCHEMA).toBe(expected);
   });
+
+  it.each([
+    'variamos"; DROP TABLE notifications;--',
+    "1starts_with_digit",
+    "has-hyphen",
+    "has space",
+    "a".repeat(64),
+  ])(
+    "stops the service on an unsafe DATABASE_SCHEMA (%j) without echoing it",
+    (unsafe) => {
+      stubEnv({ ...SERVER_ENV, DATABASE_SCHEMA: unsafe });
+
+      const message = stopMessage();
+      expect(message).toContain("DATABASE_SCHEMA");
+      expect(message).toContain("must be a valid SQL identifier");
+      expect(message).not.toContain(unsafe);
+    },
+  );
 
   describe("migration account", () => {
     const NAMES = [

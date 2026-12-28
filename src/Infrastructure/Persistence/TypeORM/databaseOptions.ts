@@ -14,6 +14,12 @@ import {
  */
 type PostgresOptions = Extract<DataSourceOptions, { type: "postgres" }>;
 
+/** Bounded pool size for the runtime service to fit within the shared PostgreSQL connection budget. */
+export const SERVICE_POOL_SIZE = 6;
+
+/** Two connections during startup migrations: one holds the session advisory lock, one runs DDL. */
+export const MIGRATION_POOL_SIZE = 2;
+
 export function databaseOptions(config: EnvConfig): PostgresOptions {
   return {
     type: "postgres",
@@ -23,6 +29,7 @@ export function databaseOptions(config: EnvConfig): PostgresOptions {
     password: config.DATABASE_PASSWORD,
     database: config.DATABASE_NAME,
     schema: config.DATABASE_SCHEMA,
+    poolSize: SERVICE_POOL_SIZE,
     entities: [
       NotificationEntity,
       NotificationTemplateEntity,
@@ -45,8 +52,9 @@ export function databaseOptions(config: EnvConfig): PostgresOptions {
 
 /**
  * The connection of the migrations: the same database, signed in as the
- * migration account; null when none is set. One connection is enough: the
- * migrations run one after the other.
+ * migration account; null when none is set. Two connections allow holding
+ * the session advisory lock outside a transaction while migrations run;
+ * the pool is closed before the service starts listening.
  */
 export function migrationOptions(config: EnvConfig): PostgresOptions | null {
   const username = config.DATABASE_MIGRATION_USERNAME;
@@ -55,6 +63,6 @@ export function migrationOptions(config: EnvConfig): PostgresOptions | null {
     ...databaseOptions(config),
     username,
     password: config.DATABASE_MIGRATION_PASSWORD,
-    poolSize: 1,
+    poolSize: MIGRATION_POOL_SIZE,
   };
 }

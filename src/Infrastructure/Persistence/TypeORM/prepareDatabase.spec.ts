@@ -1,9 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
-import { migrationConnection, prepareDatabase } from "./prepareDatabase.js";
+import {
+  MIGRATION_LOCK_KEY,
+  migrationConnection,
+  prepareDatabase,
+  withMigrationLock,
+} from "./prepareDatabase.js";
+
+const fakeRunner = () => ({
+  connect: vi.fn(() => Promise.resolve()),
+  query: vi.fn<() => Promise<unknown>>(() =>
+    Promise.resolve([{ taken: true }]),
+  ),
+  release: vi.fn(() => Promise.resolve()),
+});
 
 const fakeDatabase = (environment: string | null) => ({
   query: vi.fn(() => Promise.resolve([{ value: environment }])),
   runMigrations: vi.fn(() => Promise.resolve([{ name: "m1" }, { name: "m2" }])),
+  createQueryRunner: vi.fn(() => fakeRunner()),
 });
 
 const logger = () => ({ log: vi.fn(), warn: vi.fn() });
@@ -192,6 +206,7 @@ describe("prepareDatabase with a migration account", () => {
   const fakeMigration = () => ({
     initialize: vi.fn(() => Promise.resolve()),
     runMigrations: vi.fn(() => Promise.resolve([{ name: "m1" }])),
+    createQueryRunner: vi.fn(() => fakeRunner()),
     destroy: vi.fn(() => Promise.resolve()),
   });
 
@@ -252,5 +267,92 @@ describe("prepareDatabase with a migration account", () => {
         DATABASE_MIGRATION_PASSWORD: "migration-password",
       }),
     ).toMatchObject({ options: { username: "migrator" } });
+  });
+});
+
+describe("withMigrationLock", () => {
+  it("waits until the advisory lock is free, runs once, then unlocks and releases", async () => {
+    const runner = fakeRunner();
+    runner.query
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ taken: false }])
+      .mockResolvedValueOnce([{ taken: true }])
+      .mockResolvedValueOnce([{ pg_advisory_unlock: true }]);
+    const log = logger();
+    const run = vi.fn(() => Promise.resolve("done"));
+
+    const result = await withMigrationLock(
+      { createQueryRunner: () => runner },
+      { schema: "variamos_notifications", logger: log, pollMs: 1 },
+      run,
+    );
+
+    expect(result).toBe("done");
+    expect(runner.connect).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+    expect(log.log).toHaveBeenCalledExactlyOnceWith(
+      "Another instance is migrating: waiting for it to finish",
+    );
+    expect(runner.query).toHaveBeenLastCalledWith(
+      "SELECT pg_advisory_unlock($1, hashtext($2))",
+      [MIGRATION_LOCK_KEY, "variamos_notifications"],
+    );
+    expect(runner.release).toHaveBeenCalledOnce();
+  });
+
+  it("unlocks and releases the connection when the migration callback throws", async () => {
+    const runner = fakeRunner();
+    const run = vi.fn(() => Promise.reject(new Error("ddl failed")));
+
+    await expect(
+      withMigrationLock(
+        { createQueryRunner: () => runner },
+        { schema: "variamos_notifications", logger: logger(), pollMs: 1 },
+        run,
+      ),
+    ).rejects.toThrow("ddl failed");
+
+    expect(runner.query).toHaveBeenCalledWith(
+      "SELECT pg_advisory_unlock($1, hashtext($2))",
+      [MIGRATION_LOCK_KEY, "variamos_notifications"],
+    );
+    expect(runner.release).toHaveBeenCalledOnce();
+  });
+
+  it("releases the connection without unlocking when acquiring the lock throws", async () => {
+    const runner = fakeRunner();
+    runner.query.mockRejectedValueOnce(new Error("connection lost"));
+
+    await expect(
+      withMigrationLock(
+        { createQueryRunner: () => runner },
+        { schema: "variamos_notifications", logger: logger(), pollMs: 1 },
+        () => Promise.resolve(),
+      ),
+    ).rejects.toThrow("connection lost");
+
+    expect(runner.query).toHaveBeenCalledTimes(1);
+    expect(runner.release).toHaveBeenCalledOnce();
+  });
+
+  it("warns on unlock failure after a connection drop and still releases", async () => {
+    const runner = fakeRunner();
+    runner.query
+      .mockResolvedValueOnce([{ taken: true }])
+      .mockRejectedValueOnce(new Error("socket closed"));
+    const log = logger();
+
+    await expect(
+      withMigrationLock(
+        { createQueryRunner: () => runner },
+        { schema: "variamos_notifications", logger: log, pollMs: 1 },
+        () => Promise.resolve("ok"),
+      ),
+    ).resolves.toBe("ok");
+
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("advisory lock"),
+    );
+    expect(runner.release).toHaveBeenCalledOnce();
   });
 });
