@@ -176,8 +176,12 @@ jobs:
           -c 'CREATE SCHEMA variamos_notifications'
         docker run -d --name test-app --network smoke "${key_mount[@]}" -p 127.0.0.1:3005:3005 "${db_env[@]}" image-to-check
         health=""
+        headers=""
         for _ in $(seq 30); do
-          health=$(curl -fsS http://127.0.0.1:3005/health 2>/dev/null) && break
+          if headers=$(curl -fsS -D - http://127.0.0.1:3005/health 2>/dev/null); then
+            health=$(printf '%s\n' "$headers" | tail -n 1)
+            break
+          fi
           sleep 2
         done
         if ! grep -q '"status":"UP"' <<< "$health"; then
@@ -185,7 +189,12 @@ jobs:
           docker logs test-app
           exit 1
         fi
-        docker logs test-app 2>&1 | grep 'the database says it is "test"'
+        if ! printf '%s\n' "$headers" | grep -qi '^x-request-id: [0-9a-f-]\{32,36\}'; then
+          echo "Error: /health must return a valid X-Request-Id header"
+          printf '%s\n' "$headers"
+          exit 1
+        fi
+        docker logs test-app 2>&1 | jq -R -e 'fromjson? | select(.service == "variamos_ms_notifications" and (.msg? | tostring | contains("the database says it is \"test\"")))' >/dev/null
         docker rm -f test-app test-db
         docker network rm smoke
 

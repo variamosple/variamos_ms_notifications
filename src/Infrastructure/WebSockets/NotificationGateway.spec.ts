@@ -6,6 +6,7 @@ import type { Server, Socket } from "socket.io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Notification } from "../../Domain/Entities/Notification.js";
 import type { AccessTokenVerifier } from "../Auth/AccessTokenVerifier.js";
+import { getRequestId, isValidRequestId } from "../Logging/requestContext.js";
 import {
   NotificationGateway,
   RootNotificationGateway,
@@ -559,5 +560,59 @@ describe("NotificationGateway.send", () => {
     const gateway = namespaceGateway();
 
     await expect(gateway.send(notification())).resolves.toBeUndefined();
+  });
+});
+
+describe("WebSocket handshake X-Request-Id correlation", () => {
+  const validRequestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("propagates a valid handshake x-request-id into AsyncLocalStorage for connect and disconnect logs without leaking auth or cookie headers", async () => {
+    const observedRequestIds: Array<string | undefined> = [];
+    const logSpy = vi.spyOn(Logger.prototype, "log").mockImplementation(() => {
+      observedRequestIds.push(getRequestId());
+    });
+    const gateway = rootGateway();
+    const client = nextSocket({
+      auth: { token: "valid-token" },
+      headers: {
+        "x-request-id": validRequestId,
+        authorization: "Bearer secret-jwt",
+        cookie: "session=secret-cookie",
+      },
+    });
+
+    await gateway.handleConnection(client);
+    gateway.handleDisconnect(client);
+
+    expect(observedRequestIds).toEqual([validRequestId, validRequestId]);
+    const logged = JSON.stringify(logSpy.mock.calls);
+    expect(logged).not.toContain("secret-jwt");
+    expect(logged).not.toContain("secret-cookie");
+    expect(logged).not.toContain("valid-token");
+  });
+
+  it("replaces a malformed handshake x-request-id with a fresh valid UUID", async () => {
+    const observedRequestIds: Array<string | undefined> = [];
+    vi.spyOn(Logger.prototype, "log").mockImplementation(() => {
+      observedRequestIds.push(getRequestId());
+    });
+    const gateway = rootGateway();
+    const forged = `${validRequestId}\r\nforged=1`;
+    const client = nextSocket({
+      auth: { token: "valid-token" },
+      headers: { "x-request-id": forged },
+    });
+
+    await gateway.handleConnection(client);
+    gateway.handleDisconnect(client);
+
+    expect(observedRequestIds).toHaveLength(2);
+    expect(observedRequestIds[0]).toBe(observedRequestIds[1]);
+    expect(isValidRequestId(observedRequestIds[0])).toBe(true);
+    expect(observedRequestIds[0]).not.toBe(forged);
   });
 });

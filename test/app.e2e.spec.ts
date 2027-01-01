@@ -175,6 +175,48 @@ describe("AppModule (e2e)", () => {
       serviceName: "variamos_ms_notifications",
       checks: { database: { status: "UP" } },
     });
+    expect(response.headers["x-request-id"]).toMatch(UUID);
+  });
+
+  describe("X-Request-Id propagation", () => {
+    const nginxId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const uuidId = "550e8400-e29b-41d4-a716-446655440000";
+
+    it.each([
+      ["nginx 32-hex", nginxId],
+      ["lowercase UUID", uuidId],
+    ])(
+      "echoes a valid %s X-Request-Id header on /health",
+      async (_label, id) => {
+        const response = await request(app.getHttpServer())
+          .get("/health")
+          .set("x-request-id", id)
+          .expect(HttpStatus.OK);
+
+        expect(response.headers["x-request-id"]).toBe(id);
+      },
+    );
+
+    it("replaces a malformed X-Request-Id header with a fresh UUID", async () => {
+      const forged = `${nginxId} forged=1`;
+      const response = await request(app.getHttpServer())
+        .get("/health")
+        .set("x-request-id", forged)
+        .expect(HttpStatus.OK);
+
+      expect(response.headers["x-request-id"]).toMatch(UUID);
+      expect(response.headers["x-request-id"]).not.toBe(forged);
+    });
+
+    it("echoes X-Request-Id on authenticated notification routes", async () => {
+      const response = await request(app.getHttpServer())
+        .get("/notifications")
+        .set("x-request-id", nginxId)
+        .set(await asUser("user-req-id"))
+        .expect(HttpStatus.OK);
+
+      expect(response.headers["x-request-id"]).toBe(nginxId);
+    });
   });
 
   it("answers with the settings of main.ts: security headers, body limit (TST-NOTIF-07)", async () => {

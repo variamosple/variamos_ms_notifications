@@ -14,8 +14,23 @@ import {
   type VerifiedAccess,
 } from "../Auth/AccessTokenVerifier.js";
 import { corsOrigin } from "../Config/allowedOrigins.js";
+import {
+  resolveRequestId,
+  runWithRequestId,
+} from "../Logging/requestContext.js";
 import { clientAddress } from "./clientAddress.js";
 import { SocketQuota } from "./SocketQuota.js";
+
+/** Extracts a safe correlation ID from the Socket.IO HTTP handshake header. */
+function resolveHandshakeRequestId(client: Socket): string {
+  const raw = client.handshake.headers?.["x-request-id"];
+  return resolveRequestId(typeof raw === "string" ? raw : undefined);
+}
+
+interface SocketSession {
+  readonly userId: string;
+  readonly requestId: string;
+}
 
 /**
  * The room of a connecting client: the user of its access token
@@ -65,8 +80,8 @@ abstract class UserRoomGateway
   /** The end of the access token of each open socket, by socket id. */
   private readonly expiries = new Map<string, NodeJS.Timeout>();
 
-  /** The verified user of each open socket, counted in the quota. */
-  private readonly users = new Map<string, string>();
+  /** The verified user and handshake requestId of each open socket. */
+  private readonly users = new Map<string, SocketSession>();
 
   /** The client address of each open socket, counted in the quota. */
   private readonly addresses = new Map<string, string>();
@@ -87,7 +102,17 @@ abstract class UserRoomGateway
     this.server?.to(notification.recipientId).emit("notification", payload);
   }
 
-  public async handleConnection(client: Socket): Promise<void> {
+  public handleConnection(client: Socket): Promise<void> {
+    const requestId = resolveHandshakeRequestId(client);
+    return runWithRequestId(requestId, () =>
+      this.acceptConnection(client, requestId),
+    );
+  }
+
+  private async acceptConnection(
+    client: Socket,
+    requestId: string,
+  ): Promise<void> {
     try {
       // Counted before the token is checked: sockets without a valid one are
       // limited too, while they wait
@@ -124,7 +149,7 @@ abstract class UserRoomGateway
         client.disconnect(true);
         return;
       }
-      this.users.set(client.id, userId);
+      this.users.set(client.id, { userId, requestId });
       await client.join(userId);
       // Gone while joining the room: skip timer setup and release any
       // remaining tracking so no ghost socket or timer leaks.
@@ -150,11 +175,11 @@ abstract class UserRoomGateway
   }
 
   /**
-   * Closes the connection when its access token expires (ADM-N19): the
-   * socket would otherwise stay in the room of its user for as long as it is
-   * open, after the account is disabled too. The transport is closed rather
-   * than the socket disconnected: socket.io clients then connect again by
-   * themselves, with a new token, while a disconnect would leave them off.
+   * Closes the connection when its access token expires: the socket would
+   * otherwise stay in the room of its user for as long as it is open, after
+   * the account is disabled too. The transport is closed rather than the
+   * socket disconnected: socket.io clients then connect again by themselves,
+   * with a new token, while a disconnect would leave them off.
    */
   private closeAtExpiry(client: Socket, expiresAt: Date): void {
     const delay = Math.min(
@@ -172,7 +197,7 @@ abstract class UserRoomGateway
     this.expiries.set(client.id, timer);
   }
 
-  private releaseConnection(socketId: string): string | undefined {
+  private releaseConnection(socketId: string): SocketSession | undefined {
     clearTimeout(this.expiries.get(socketId));
     this.expiries.delete(socketId);
     const address = this.addresses.get(socketId);
@@ -180,20 +205,22 @@ abstract class UserRoomGateway
       this.addresses.delete(socketId);
       this.quota.closeFrom(address);
     }
-    const userId = this.users.get(socketId);
+    const session = this.users.get(socketId);
     this.users.delete(socketId);
-    if (userId) {
-      this.quota.leave(userId);
+    if (session) {
+      this.quota.leave(session.userId);
     }
-    return userId;
+    return session;
   }
 
   public handleDisconnect(client: Socket): void {
-    const userId = this.releaseConnection(client.id);
-    if (userId) {
-      this.logger.log(
-        `[${this.label}] User disconnected: userId=${userId}, socketId=${client.id}`,
-      );
+    const session = this.releaseConnection(client.id);
+    if (session) {
+      runWithRequestId(session.requestId, () => {
+        this.logger.log(
+          `[${this.label}] User disconnected: userId=${session.userId}, socketId=${client.id}`,
+        );
+      });
     }
   }
 }
