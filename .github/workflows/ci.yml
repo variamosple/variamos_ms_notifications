@@ -10,13 +10,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Read only: the jobs read the code; SonarCloud gets its own token (NOT-18)
+# Read only: jobs only inspect the repository; SonarCloud uses its own token
 permissions:
   contents: read
 
+# Four independent jobs run in parallel on separate runners; build-and-test
+# stays the required status check name for main branch protection.
 jobs:
-  build-and-test:
+  checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
     - name: Checkout repository
@@ -67,9 +70,51 @@ jobs:
       run: |
         npm run find-deadcode
 
+    - name: Verify production build
+      run: |
+        npm run build
+
+    - name: Run TruffleHog Secret Scan
+      uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+      with:
+        path: ./
+        # The image of the same release, not "latest": change it with the
+        # SHA above when Dependabot updates the action
+        version: 3.100.2
+
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 26
+        cache: 'npm'
+        cache-dependency-path: package-lock.json
+
+    # No lifecycle script of the dependencies runs (Husky is not needed here)
+    - name: Install dependencies
+      run: |
+        npm ci --ignore-scripts
+
     - name: Run unit tests with the coverage thresholds
       run: |
         npm run test:cov
+
+    # Keep the SonarCloud scanner JRE and plugins cached across runs
+    - name: Restore the SonarCloud cache
+      if: github.event.pull_request.user.login != 'dependabot[bot]'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.sonar/cache
+        key: sonar-${{ runner.os }}-scanner
 
     # The organization's token is not given to Dependabot pull requests
     - name: Analyze with SonarCloud, coverage included
@@ -79,22 +124,59 @@ jobs:
       env:
         SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 26
+        cache: 'npm'
+        cache-dependency-path: package-lock.json
+
+    # No lifecycle script of the dependencies runs (Husky is not needed here)
+    - name: Install dependencies
+      run: |
+        npm ci --ignore-scripts
+
     - name: Run integration and E2E tests
       run: |
         npm run test:e2e
 
-    # The image and the check of the publish workflow, before the merge
-    # (lot Q1)
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    # Image build with GitHub Actions layer cache (written on main/dev pushes, read on PRs)
     - name: Build the image
-      run: |
-        docker build -t image-to-check .
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        load: true
+        tags: image-to-check
+        build-args: |
+          GIT_SHA=${{ github.sha }}
+        cache-from: type=gha,scope=notifications-ci
+        cache-to: ${{ github.event_name == 'push' && 'type=gha,scope=notifications-ci,mode=max,ignore-error=true' || '' }}
 
     - name: Check the image (Trivy, environment files and keys)
       run: |
         bash scripts/scan-image.sh image-to-check
 
     # The image must refuse to start on a configuration it cannot run with,
-    # and run on a complete one (EV-45, ADR-0153). Placeholder values only.
+    # and run on a complete one. Placeholder values only.
     - name: Run the container smoke test
       run: |
         key_dir=$(mktemp -d)
@@ -144,9 +226,8 @@ jobs:
         fi
         docker stop test-app
         docker rm test-app
-        # In production, a database that does not say which one it is must
-        # be refused (ADR-0153); one that says it is a test one, with the
-        # schema its owner creates in production, must be migrated and served
+        # In production, a database that does not declare variamos.environment
+        # must be refused; one marked as test with its schema must migrate and serve
         docker network create smoke
         docker run -d --name test-db --network smoke -e POSTGRES_PASSWORD=ci \
           postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
@@ -198,14 +279,18 @@ jobs:
         docker rm -f test-app test-db
         docker network rm smoke
 
-    - name: Verify production build
-      run: |
-        npm run build
+  # Required status check: passes only when all four jobs succeed (a skipped
+  # required check would count as passed). Name matches main branch protection.
+  build-and-test:
+    needs: [checks, coverage, e2e, docker]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
 
-    - name: Run TruffleHog Secret Scan
-      uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
-      with:
-        path: ./
-        # The image of the same release, not "latest": change it with the
-        # SHA above when Dependabot updates the action
-        version: 3.100.2
+    steps:
+    - name: Require all CI jobs to succeed
+      run: |
+        test "${{ needs.checks.result }}" = success
+        test "${{ needs.coverage.result }}" = success
+        test "${{ needs.e2e.result }}" = success
+        test "${{ needs.docker.result }}" = success
